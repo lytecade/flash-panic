@@ -1,5 +1,5 @@
 // ============================================================
-// Prism Panic — Cyberpunk Memory Match Game
+// Flash Panic — Cyberpunk Memory Match Game
 // Vanilla HTML5 Canvas, no external libraries
 // ============================================================
 
@@ -956,7 +956,7 @@
     let curY = y + padY + (showFooter ? 0 : Math.max(0, (availH - usedH) / 2));
 
     // Header
-    drawFittedText("PRISM PANIC", cx, curY + headerH / 2, innerW, clamp(w * 0.105, 11, 20), {
+    drawFittedText("FLASH PANIC", cx, curY + headerH / 2, innerW, clamp(w * 0.105, 11, 20), {
       weight: "bold",
       color: ARNE.LIGHT_BLUE,
       align: "center",
@@ -1225,7 +1225,7 @@
     let curY = inner.y + Math.max(0, (availH - totalH) / 2);
 
     // Title
-    drawFittedText("PRISM PANIC", cx, curY + titleSize / 2, maxContentW, titleSize, {
+    drawFittedText("FLASH PANIC", cx, curY + titleSize / 2, maxContentW, titleSize, {
       weight: "bold",
       color: ARNE.LIGHT_BLUE,
       align: "center",
@@ -1837,7 +1837,7 @@
   }
 
   // ── Read-Only Verification Hook ─────────────────────────
-  window.__PRISM_DEBUG__ = {
+  window.__FLASH_DEBUG__ = {
     getSnapshot() {
       const rect = canvas.getBoundingClientRect();
       return {
