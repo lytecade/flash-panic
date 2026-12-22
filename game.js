@@ -65,10 +65,478 @@
   const TOTAL_PAIRS = 8;
   const TIME_LIMIT = 300; // 5 minutes in seconds
   const PREVIEW_TIME = 3000; // 3 seconds preview
-  const FLIP_DURATION = 300; // flip animation ms
+  const FLIP_DURATION = 260; // flip animation ms
+  const MISMATCH_HOLD = 550; // ms to view mismatched pair before flipping back
+  const END_GRACE_MS = 400; // end-screen accidental restart guard ms
+  const TOUCH_GHOST_MS = 450; // ignore synthetic click after touchstart ms
   const MISS_PENALTY = 50;
   const POINTS_PER_SECOND = 5;
-  const MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "Meta"]);
+  const MUTE_STORAGE_KEY = "flash-panic-muted";
+  const IGNORED_START_KEYS = new Set([
+    "Shift",
+    "Control",
+    "Alt",
+    "Meta",
+    "Tab",
+    "Escape",
+    "CapsLock",
+    "NumLock",
+    "ScrollLock",
+    "Pause",
+    "PrintScreen",
+    "Insert",
+    "ContextMenu",
+    "OS",
+    "Dead",
+    "Unidentified",
+    "F1",
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "F6",
+    "F7",
+    "F8",
+    "F9",
+    "F10",
+    "F11",
+    "F12",
+  ]);
+
+  // ── Web Audio SFX Engine (self-contained, no external assets) ──
+  const SFX = (() => {
+    let audioCtx = null;
+    let masterGain = null;
+    let compressor = null;
+    let noiseBuffer = null;
+    let muted = false;
+    let initialized = false;
+    let eventCount = 0;
+    let lastEvent = null;
+    const recentEvents = [];
+    const MAX_RECENT = 24;
+
+    try {
+      muted = localStorage.getItem(MUTE_STORAGE_KEY) === "1";
+    } catch (_) {
+      muted = false;
+    }
+
+    function persistMute() {
+      try {
+        localStorage.setItem(MUTE_STORAGE_KEY, muted ? "1" : "0");
+      } catch (_) {
+        // Ignore storage errors (private mode / sandboxed iframe)
+      }
+    }
+
+    function record(name) {
+      eventCount++;
+      lastEvent = name;
+      recentEvents.push(name);
+      if (recentEvents.length > MAX_RECENT) {
+        recentEvents.shift();
+      }
+    }
+
+    function ensureNoiseBuffer() {
+      if (!audioCtx || noiseBuffer) return;
+      const length = Math.max(1, Math.floor(audioCtx.sampleRate * 0.25));
+      const buffer = audioCtx.createBuffer(1, length, audioCtx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < length; i++) {
+        data[i] = Math.random() * 2 - 1;
+      }
+      noiseBuffer = buffer;
+    }
+
+    function unlock() {
+      const AudioCtor = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtor) return;
+      if (!audioCtx) {
+        try {
+          audioCtx = new AudioCtor();
+          compressor = audioCtx.createDynamicsCompressor();
+          compressor.threshold.value = -16;
+          compressor.knee.value = 18;
+          compressor.ratio.value = 6;
+          compressor.attack.value = 0.004;
+          compressor.release.value = 0.12;
+
+          masterGain = audioCtx.createGain();
+          masterGain.gain.value = muted ? 0 : 0.72;
+
+          masterGain.connect(compressor);
+          compressor.connect(audioCtx.destination);
+          ensureNoiseBuffer();
+          initialized = true;
+        } catch (_) {
+          audioCtx = null;
+          return;
+        }
+      }
+      if (audioCtx.state === "suspended") {
+        try {
+          audioCtx.resume().catch(() => {});
+        } catch (_) {
+          // Ignore resume failures
+        }
+      }
+    }
+
+    function canPlay() {
+      if (!audioCtx || !masterGain || muted) return false;
+      if (audioCtx.state === "suspended") {
+        try {
+          audioCtx.resume().catch(() => {});
+        } catch (_) {
+          return false;
+        }
+      }
+      return audioCtx.state === "running";
+    }
+
+    function playTone(opts) {
+      const {
+        freq,
+        freqEnd = null,
+        type = "triangle",
+        start = 0,
+        dur = 0.1,
+        gain = 0.2,
+        attack = 0.005,
+        filterType = null,
+        filterFreq = 2000,
+      } = opts;
+      const t0 = audioCtx.currentTime + start;
+      const tEnd = t0 + Math.max(0.015, dur);
+      const osc = audioCtx.createOscillator();
+      const env = audioCtx.createGain();
+
+      osc.type = type;
+      osc.frequency.setValueAtTime(Math.max(20, freq), t0);
+      if (freqEnd !== null) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), tEnd);
+      }
+
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(Math.max(0.0002, gain), t0 + Math.min(attack, dur * 0.4));
+      env.gain.exponentialRampToValueAtTime(0.0001, tEnd);
+
+      if (filterType) {
+        const filter = audioCtx.createBiquadFilter();
+        filter.type = filterType;
+        filter.frequency.setValueAtTime(filterFreq, t0);
+        osc.connect(filter);
+        filter.connect(env);
+      } else {
+        osc.connect(env);
+      }
+      env.connect(masterGain);
+
+      osc.start(t0);
+      osc.stop(tEnd + 0.02);
+    }
+
+    function playNoise(opts) {
+      if (!noiseBuffer) return;
+      const {
+        start = 0,
+        dur = 0.08,
+        gain = 0.12,
+        filterType = "bandpass",
+        filterFreq = 1800,
+        filterEnd = null,
+        Q = 1.6,
+      } = opts;
+      const t0 = audioCtx.currentTime + start;
+      const tEnd = t0 + Math.max(0.015, dur);
+      const src = audioCtx.createBufferSource();
+      src.buffer = noiseBuffer;
+
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = filterType;
+      filter.Q.setValueAtTime(Q, t0);
+      filter.frequency.setValueAtTime(Math.max(60, filterFreq), t0);
+      if (filterEnd !== null) {
+        filter.frequency.exponentialRampToValueAtTime(Math.max(60, filterEnd), tEnd);
+      }
+
+      const env = audioCtx.createGain();
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(Math.max(0.0002, gain), t0 + 0.006);
+      env.gain.exponentialRampToValueAtTime(0.0001, tEnd);
+
+      src.connect(filter);
+      filter.connect(env);
+      env.connect(masterGain);
+
+      src.start(t0);
+      src.stop(tEnd + 0.02);
+    }
+
+    function toggleMute() {
+      muted = !muted;
+      persistMute();
+      if (audioCtx && masterGain) {
+        masterGain.gain.setTargetAtTime(muted ? 0 : 0.72, audioCtx.currentTime, 0.015);
+      }
+      record("toggleMute");
+      return muted;
+    }
+
+    function gameStart() {
+      record("gameStart");
+      if (!canPlay()) return;
+      const notes = [392.0, 523.25, 659.25, 783.99];
+      notes.forEach((n, i) => {
+        playTone({
+          freq: n,
+          type: "triangle",
+          start: i * 0.055,
+          dur: 0.14,
+          gain: 0.18,
+          filterType: "lowpass",
+          filterFreq: 3200,
+        });
+      });
+    }
+
+    function previewTick(count) {
+      record(`previewTick:${count}`);
+      if (!canPlay()) return;
+      const base = count === 1 ? 880 : count === 2 ? 659.25 : 523.25;
+      playTone({
+        freq: base,
+        freqEnd: base * 1.04,
+        type: "sine",
+        dur: 0.09,
+        gain: 0.16,
+      });
+    }
+
+    function previewFlipDown() {
+      record("previewFlipDown");
+      if (!canPlay()) return;
+      playNoise({
+        start: 0,
+        dur: 0.18,
+        gain: 0.16,
+        filterType: "bandpass",
+        filterFreq: 2600,
+        filterEnd: 650,
+        Q: 2.0,
+      });
+      playTone({
+        freq: 360,
+        freqEnd: 150,
+        type: "triangle",
+        dur: 0.16,
+        gain: 0.12,
+      });
+    }
+
+    function cursorMove() {
+      record("cursorMove");
+      if (!canPlay()) return;
+      playTone({
+        freq: 740,
+        freqEnd: 920,
+        type: "square",
+        dur: 0.028,
+        gain: 0.05,
+        filterType: "lowpass",
+        filterFreq: 2200,
+      });
+    }
+
+    function cardFlip(isSecond) {
+      record(isSecond ? "cardFlip:2" : "cardFlip:1");
+      if (!canPlay()) return;
+      playNoise({
+        dur: 0.055,
+        gain: 0.13,
+        filterType: "bandpass",
+        filterFreq: isSecond ? 2400 : 1800,
+        filterEnd: isSecond ? 3400 : 2400,
+        Q: 1.8,
+      });
+      playTone({
+        freq: isSecond ? 520 : 410,
+        freqEnd: isSecond ? 840 : 620,
+        type: "triangle",
+        dur: 0.075,
+        gain: 0.14,
+      });
+    }
+
+    function match(streak) {
+      record(`match:${streak}`);
+      if (!canPlay()) return;
+      const pentatonic = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
+      const idx = Math.min(Math.max(0, streak - 1), pentatonic.length - 3);
+      const triad = [pentatonic[idx], pentatonic[idx + 1], pentatonic[idx + 2]];
+      triad.forEach((n, i) => {
+        playTone({
+          freq: n,
+          type: "triangle",
+          start: i * 0.05,
+          dur: 0.24,
+          gain: 0.2,
+          filterType: "lowpass",
+          filterFreq: 4200,
+        });
+      });
+    }
+
+    function mismatch() {
+      record("mismatch");
+      if (!canPlay()) return;
+      playTone({
+        freq: 210,
+        freqEnd: 165,
+        type: "sawtooth",
+        dur: 0.22,
+        gain: 0.14,
+        filterType: "lowpass",
+        filterFreq: 760,
+      });
+      playTone({
+        freq: 155,
+        freqEnd: 120,
+        type: "square",
+        start: 0.03,
+        dur: 0.2,
+        gain: 0.11,
+        filterType: "lowpass",
+        filterFreq: 620,
+      });
+    }
+
+    function flipBack() {
+      record("flipBack");
+      if (!canPlay()) return;
+      playNoise({
+        dur: 0.06,
+        gain: 0.09,
+        filterType: "bandpass",
+        filterFreq: 1400,
+        filterEnd: 650,
+        Q: 1.5,
+      });
+      playTone({
+        freq: 310,
+        freqEnd: 190,
+        type: "triangle",
+        dur: 0.08,
+        gain: 0.1,
+      });
+    }
+
+    function lowTimeTick(t) {
+      record(`lowTimeTick:${t}`);
+      if (!canPlay()) return;
+      if (t === 30) {
+        playTone({
+          freq: 660,
+          type: "triangle",
+          dur: 0.12,
+          gain: 0.12,
+        });
+        playTone({
+          freq: 880,
+          type: "triangle",
+          start: 0.09,
+          dur: 0.14,
+          gain: 0.12,
+        });
+      } else {
+        const urgent = t <= 3;
+        playTone({
+          freq: urgent ? 1046.5 : 880,
+          type: "square",
+          dur: 0.06,
+          gain: urgent ? 0.14 : 0.09,
+          filterType: "lowpass",
+          filterFreq: 2600,
+        });
+      }
+    }
+
+    function win() {
+      record("win");
+      if (!canPlay()) return;
+      const arp = [523.25, 659.25, 783.99, 1046.5];
+      arp.forEach((n, i) => {
+        playTone({
+          freq: n,
+          type: "triangle",
+          start: i * 0.085,
+          dur: 0.3,
+          gain: 0.2,
+          filterType: "lowpass",
+          filterFreq: 4800,
+        });
+      });
+      const chordStart = arp.length * 0.085;
+      [523.25, 659.25, 783.99, 1046.5].forEach((n) => {
+        playTone({
+          freq: n,
+          type: "sine",
+          start: chordStart,
+          dur: 0.65,
+          gain: 0.11,
+        });
+      });
+    }
+
+    function lose() {
+      record("lose");
+      if (!canPlay()) return;
+      const down = [440, 349.23, 261.63, 174.61];
+      down.forEach((n, i) => {
+        playTone({
+          freq: n,
+          freqEnd: n * 0.86,
+          type: "sawtooth",
+          start: i * 0.11,
+          dur: 0.26,
+          gain: 0.13,
+          filterType: "lowpass",
+          filterFreq: 1100,
+        });
+      });
+    }
+
+    function getState() {
+      return {
+        initialized,
+        state: audioCtx ? audioCtx.state : "uninitialized",
+        muted,
+        eventCount,
+        lastEvent,
+        recentEvents: recentEvents.slice(),
+      };
+    }
+
+    return {
+      unlock,
+      toggleMute,
+      gameStart,
+      previewTick,
+      previewFlipDown,
+      cursorMove,
+      cardFlip,
+      match,
+      mismatch,
+      flipBack,
+      lowTimeTick,
+      win,
+      lose,
+      isMuted: () => muted,
+      getState,
+    };
+  })();
 
   // ── Math Helpers ────────────────────────────────────────
   function clamp(val, min, max) {
@@ -84,6 +552,7 @@
   let lastFrameTextBoxes = [];
   let lastOverlayRect = null;
   let lastModalRect = null;
+  let muteBtnRect = null;
 
   function getViewportSize() {
     const vv = window.visualViewport;
@@ -282,11 +751,16 @@
   let misses = 0;
   let flippedCards = []; // currently face-up (non-matched)
   let locked = false; // input lock during animations
-  let previewEnd = 0;
+  let previewRemaining = 0;
+  let lastPreviewCount = 0;
   let animating = false;
+  let pendingAction = null; // { remaining, fn }
   let selectRow = 0;
   let selectCol = 0;
   let score = 0;
+  let matchStreak = 0;
+  let endScreenAt = 0;
+  let lastTouchTime = 0;
   let particles = [];
   let roundId = 0;
 
@@ -328,18 +802,26 @@
     timer = TIME_LIMIT;
     timerAccum = 0;
     misses = 0;
+    score = 0;
+    matchStreak = 0;
+    endScreenAt = 0;
     flippedCards = [];
     locked = false;
     animating = false;
+    pendingAction = null;
     selectRow = 0;
     selectCol = 0;
     particles = [];
+    lastTime = performance.now();
     // All cards face up during preview
     for (const card of cards) {
       card.flipped = true;
       card.flipProgress = 1;
+      card._flipTarget = undefined;
     }
-    previewEnd = performance.now() + PREVIEW_TIME;
+    previewRemaining = PREVIEW_TIME;
+    lastPreviewCount = 0;
+    SFX.gameStart();
   }
 
   // ── Handle Card Selection ───────────────────────────────
@@ -348,8 +830,14 @@
     if (locked || animating) return;
     const card = cards.find((c) => c.row === row && c.col === col);
     if (!card) return;
-    if (card.matched) return;
-    if (card.flipProgress >= 0.5) return; // already face-up
+    if (
+      card.matched ||
+      card.flipped ||
+      card._flipTarget === 1 ||
+      flippedCards.includes(card)
+    ) {
+      return;
+    }
 
     const myRound = roundId;
 
@@ -360,55 +848,93 @@
     if (flippedCards.length === 0) {
       // First card flipped — allow next pick after animation
       flippedCards.push(card);
-      setTimeout(() => {
-        if (myRound !== roundId) return;
-        animating = false;
-      }, FLIP_DURATION);
+      SFX.cardFlip(false);
+      pendingAction = {
+        remaining: FLIP_DURATION,
+        fn: () => {
+          if (myRound !== roundId || gState !== STATE.PLAYING) return;
+          card.flipProgress = 1;
+          card.flipped = true;
+          card._flipTarget = undefined;
+          animating = false;
+        },
+      };
     } else if (flippedCards.length === 1) {
       // Second card flipped — check match after animation
       const first = flippedCards[0];
+      flippedCards.push(card);
+      locked = true;
       animating = true;
+      SFX.cardFlip(true);
 
-      setTimeout(() => {
-        if (myRound !== roundId || gState !== STATE.PLAYING) return;
-        if (first.shape === card.shape && first.color === card.color) {
-          // Match!
-          locked = true;
-          first.matched = true;
-          card.matched = true;
-          first.flipProgress = 1;
-          first.flipped = true;
+      pendingAction = {
+        remaining: FLIP_DURATION,
+        fn: () => {
+          if (myRound !== roundId || gState !== STATE.PLAYING) return;
           card.flipProgress = 1;
           card.flipped = true;
-          first._flipTarget = undefined;
           card._flipTarget = undefined;
-          animating = false;
-          flippedCards = [];
-          spawnMatchParticles(card);
-          spawnMatchParticles(first);
-          // Check win
-          if (cards.every((c) => c.matched)) {
-            score = Math.max(
-              1,
-              Math.floor(timer) * POINTS_PER_SECOND - misses * MISS_PENALTY,
-            );
-            gState = STATE.WIN;
-          }
-          locked = false;
-        } else {
-          // Mismatch
-          misses++;
-          // Flip both back
-          first._flipTarget = 0;
-          card._flipTarget = 0;
-          setTimeout(() => {
-            if (myRound !== roundId) return;
+
+          if (first.shape === card.shape && first.color === card.color) {
+            // Match!
+            matchStreak++;
+            first.matched = true;
+            card.matched = true;
+            first.flipProgress = 1;
+            first.flipped = true;
+            card.flipProgress = 1;
+            card.flipped = true;
+            first._flipTarget = undefined;
+            card._flipTarget = undefined;
             animating = false;
             flippedCards = [];
             locked = false;
-          }, FLIP_DURATION + 50);
-        }
-      }, FLIP_DURATION);
+            spawnMatchParticles(card);
+            spawnMatchParticles(first);
+            // Check win
+            if (cards.every((c) => c.matched)) {
+              score = Math.max(
+                1,
+                Math.floor(timer) * POINTS_PER_SECOND - misses * MISS_PENALTY,
+              );
+              gState = STATE.WIN;
+              endScreenAt = performance.now();
+              SFX.win();
+            } else {
+              SFX.match(matchStreak);
+            }
+          } else {
+            // Mismatch — hold face up so player can see the second card
+            misses++;
+            matchStreak = 0;
+            SFX.mismatch();
+            pendingAction = {
+              remaining: MISMATCH_HOLD,
+              fn: () => {
+                if (myRound !== roundId || gState !== STATE.PLAYING) return;
+                first._flipTarget = 0;
+                card._flipTarget = 0;
+                SFX.flipBack();
+                pendingAction = {
+                  remaining: FLIP_DURATION,
+                  fn: () => {
+                    if (myRound !== roundId || gState !== STATE.PLAYING) return;
+                    first.flipProgress = 0;
+                    first.flipped = false;
+                    first._flipTarget = undefined;
+                    card.flipProgress = 0;
+                    card.flipped = false;
+                    card._flipTarget = undefined;
+                    animating = false;
+                    flippedCards = [];
+                    locked = false;
+                  },
+                };
+              },
+            };
+          }
+        },
+      };
     } else {
       animating = false;
     }
@@ -694,7 +1220,7 @@
     ctx.fill();
   }
 
-  function drawPolygon(cx, cy, sides, radius) {
+  function drawPolygon(cx, cy, sides, radius, fill = true) {
     ctx.beginPath();
     for (let i = 0; i < sides; i++) {
       const angle = ((Math.PI * 2) / sides) * i - Math.PI / 2;
@@ -704,7 +1230,7 @@
       else ctx.lineTo(x, y);
     }
     ctx.closePath();
-    ctx.fill();
+    if (fill) ctx.fill();
   }
 
   // ── Draw Card ───────────────────────────────────────────
@@ -791,7 +1317,7 @@
       ctx.strokeStyle = ARNE.LIGHT_BLUE;
       ctx.globalAlpha = 0.6;
       ctx.lineWidth = clamp(minSide * 0.015, 1, 2);
-      drawPolygon(cx, cy, 6, minSide * 0.28);
+      drawPolygon(cx, cy, 6, minSide * 0.28, false);
       ctx.stroke();
 
       const dH = minSide * 0.14;
@@ -858,6 +1384,71 @@
     return `${mins}:${secs.toString().padStart(2, "0")}`;
   }
 
+  function drawMuteButton(rect) {
+    muteBtnRect = { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
+    const muted = SFX.isMuted();
+    const r = clamp(Math.round(Math.min(rect.w, rect.h) * 0.22), 5, 9);
+
+    ctx.save();
+    drawRoundedRect(rect.x, rect.y, rect.w, rect.h, r);
+    ctx.fillStyle = muted ? "rgba(190, 38, 51, 0.22)" : "rgba(27, 38, 50, 0.85)";
+    ctx.fill();
+    ctx.strokeStyle = muted ? ARNE.RED : "rgba(49, 162, 242, 0.55)";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    const cx = rect.x + rect.w / 2;
+    const cy = rect.y + rect.h / 2;
+    const s = Math.min(rect.w, rect.h) * 0.26;
+    const col = muted ? ARNE.RED : ARNE.LIGHT_CYAN;
+
+    // Speaker cone
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.moveTo(cx - s * 0.85, cy - s * 0.38);
+    ctx.lineTo(cx - s * 0.32, cy - s * 0.38);
+    ctx.lineTo(cx + s * 0.25, cy - s * 0.82);
+    ctx.lineTo(cx + s * 0.25, cy + s * 0.82);
+    ctx.lineTo(cx - s * 0.32, cy + s * 0.38);
+    ctx.lineTo(cx - s * 0.85, cy + s * 0.38);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = col;
+    ctx.lineWidth = Math.max(1.5, s * 0.2);
+    ctx.lineCap = "round";
+
+    if (muted) {
+      // X slash
+      ctx.beginPath();
+      ctx.moveTo(cx + s * 0.48, cy - s * 0.42);
+      ctx.lineTo(cx + s * 1.05, cy + s * 0.42);
+      ctx.moveTo(cx + s * 1.05, cy - s * 0.42);
+      ctx.lineTo(cx + s * 0.48, cy + s * 0.42);
+      ctx.stroke();
+    } else {
+      // Sound waves
+      ctx.beginPath();
+      ctx.arc(cx + s * 0.28, cy, s * 0.42, -0.7, 0.7);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx + s * 0.28, cy, s * 0.76, -0.72, 0.72);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawCornerMuteButton() {
+    const inner = layout.innerRect;
+    const sz = clamp(Math.round(Math.min(inner.w, inner.h) * 0.065), 30, 38);
+    drawMuteButton({
+      x: inner.x + inner.w - sz,
+      y: inner.y,
+      w: sz,
+      h: sz,
+    });
+  }
+
   function drawTopHUD() {
     const { x, y, w, h } = layout.hudRect;
     const radius = clamp(Math.round(h * 0.16), 6, 12);
@@ -871,8 +1462,11 @@
 
     const padX = clamp(Math.round(w * 0.03), 8, 18);
     const padY = clamp(Math.round(h * 0.14), 6, 12);
+    const btnSz = clamp(Math.round(h - padY * 2), 26, 36);
+    const btnGap = clamp(Math.round(w * 0.02), 6, 12);
+    const contentW = Math.max(80, w - padX * 2 - btnSz - btnGap);
     const barX = x + padX;
-    const barW = w - padX * 2;
+    const barW = contentW;
     const barH = clamp(Math.round(h * 0.16), 6, 10);
     const barY = y + padY;
 
@@ -892,7 +1486,7 @@
     const textY = (rowTop + rowBot) / 2;
     const found = cards.filter((c) => c.matched).length / 2;
 
-    drawFittedText(`MISSES: ${misses}`, barX, textY, barW * 0.32, clamp(h * 0.25, 10, 16), {
+    drawFittedText(`MISSES: ${misses}`, barX, textY, barW * 0.34, clamp(h * 0.25, 10, 16), {
       color: ARNE.RED,
       align: "left",
       baseline: "middle",
@@ -901,7 +1495,7 @@
       id: "hud:misses",
     });
 
-    drawFittedText(formatTime(timer), x + w / 2, textY, barW * 0.24, clamp(h * 0.34, 13, 22), {
+    drawFittedText(formatTime(timer), barX + barW / 2, textY, barW * 0.24, clamp(h * 0.34, 13, 22), {
       weight: "bold",
       color: ARNE.WHITE,
       align: "center",
@@ -911,13 +1505,20 @@
       id: "hud:timer",
     });
 
-    drawFittedText(`PAIRS: ${found}/${TOTAL_PAIRS}`, barX + barW, textY, barW * 0.32, clamp(h * 0.25, 10, 16), {
+    drawFittedText(`PAIRS: ${found}/${TOTAL_PAIRS}`, barX + barW, textY, barW * 0.34, clamp(h * 0.25, 10, 16), {
       color: ARNE.LIME,
       align: "right",
       baseline: "middle",
       minSize: 8,
       layer: "hud",
       id: "hud:pairs",
+    });
+
+    drawMuteButton({
+      x: x + w - padX - btnSz,
+      y: y + (h - btnSz) / 2,
+      w: btnSz,
+      h: btnSz,
     });
   }
 
@@ -938,32 +1539,57 @@
     ctx.fillRect(x + accentPad, y + 2, w - accentPad * 2, 2);
 
     const padX = clamp(Math.round(w * 0.08), 10, 22);
-    const padY = clamp(Math.round(h * 0.04), 10, 22);
+    const padY = clamp(Math.round(h * 0.04), 8, 22);
     const innerW = w - padX * 2;
     const cx = x + w / 2;
-    const availH = h - padY * 2;
+    const availH = Math.max(80, h - padY * 2);
 
     const showFooter = h >= 460;
-    const headerH = clamp(availH * 0.09, 18, 32);
-    const footerH = showFooter ? clamp(availH * 0.09, 26, 44) : 0;
+    let headerH = clamp(availH * 0.09, 18, 32);
+    let footerH = showFooter ? clamp(availH * 0.09, 26, 44) : 0;
     const numGaps = showFooter ? 4 : 3;
-    const gap = clamp(availH * 0.035, 6, 18);
-    const blocksAvail = Math.max(120, availH - headerH - footerH - gap * numGaps);
-    const timerBoxH = clamp(blocksAvail * 0.38, 58, 130);
-    const statBoxH = clamp((blocksAvail - timerBoxH) / 2, 44, 110);
+    let gap = clamp(availH * 0.035, 5, 18);
+    let blocksAvail = availH - headerH - footerH - gap * numGaps;
+    let timerBoxH = clamp(blocksAvail * 0.38, 40, 130);
+    let statBoxH = clamp((blocksAvail - timerBoxH) / 2, 32, 110);
 
-    const usedH = headerH + timerBoxH + statBoxH * 2 + footerH + gap * numGaps;
+    let usedH = headerH + timerBoxH + statBoxH * 2 + footerH + gap * numGaps;
+    if (usedH > availH) {
+      const k = availH / usedH;
+      headerH *= k;
+      footerH *= k;
+      gap *= k;
+      timerBoxH *= k;
+      statBoxH *= k;
+      usedH = availH;
+    }
+
     let curY = y + padY + (showFooter ? 0 : Math.max(0, (availH - usedH) / 2));
 
-    // Header
-    drawFittedText("FLASH PANIC", cx, curY + headerH / 2, innerW, clamp(w * 0.105, 11, 20), {
-      weight: "bold",
-      color: ARNE.LIGHT_BLUE,
-      align: "center",
-      baseline: "middle",
-      minSize: 9,
-      layer: "hud",
-      id: "hud:title",
+    // Header + compact mute toggle on the right
+    const btnSz = clamp(Math.round(headerH * 0.96), 22, 30);
+    const titleMaxW = Math.max(40, innerW - btnSz - 6);
+    drawFittedText(
+      "FLASH PANIC",
+      x + padX,
+      curY + headerH / 2,
+      titleMaxW,
+      clamp(w * 0.095, 10, 18),
+      {
+        weight: "bold",
+        color: ARNE.LIGHT_BLUE,
+        align: "left",
+        baseline: "middle",
+        minSize: 8,
+        layer: "hud",
+        id: "hud:title",
+      },
+    );
+    drawMuteButton({
+      x: x + w - padX - btnSz,
+      y: curY + (headerH - btnSz) / 2,
+      w: btnSz,
+      h: btnSz,
     });
     curY += headerH + gap;
 
@@ -1374,6 +2000,8 @@
         id: "title:version",
       },
     );
+
+    drawCornerMuteButton();
   }
 
   // ── Preview Screen ──────────────────────────────────────
@@ -1390,8 +2018,7 @@
     ctx.fillStyle = `rgba(0, 0, 0, ${veilAlpha})`;
     ctx.fillRect(b.x, b.y, b.w, b.h);
 
-    const remaining = Math.max(0, previewEnd - performance.now());
-    const count = Math.ceil(remaining / 1000);
+    const count = Math.max(1, Math.ceil(previewRemaining / 1000));
 
     const badgeW = clamp(b.w * 0.72, Math.min(b.w - 12, 160), Math.min(b.w - 12, 360));
     const badgeH = clamp(b.h * 0.28, Math.min(b.h - 12, 74), Math.min(b.h - 12, 148));
@@ -1462,10 +2089,13 @@
   // ── Win & Lose Modal Screen ─────────────────────────────
   function drawEndScreen(isWin) {
     drawBackground();
+    drawHUD();
 
     for (const card of cards) {
       drawCard(card);
     }
+
+    drawParticles();
 
     ctx.fillStyle = "rgba(0, 0, 0, 0.72)";
     ctx.fillRect(0, 0, layout.vw, layout.vh);
@@ -1630,18 +2260,22 @@
       });
       curY += sz + row.gapAfter * k;
     }
+
+    drawCornerMuteButton();
   }
 
-  // ── Update Flip Animations ──────────────────────────────
-  function updateFlips(dt) {
-    const step = 1 - Math.pow(0.8, Math.min(dt, 50) / 16.67);
+  // ── Update Flip Animations (deterministic) ──────────────
+  function updateFlips(simDt) {
+    const delta = simDt / FLIP_DURATION;
     for (const card of cards) {
       if (card._flipTarget !== undefined) {
-        const diff = card._flipTarget - card.flipProgress;
-        if (Math.abs(diff) > 0.005) {
-          card.flipProgress += diff * step;
-        } else {
-          card.flipProgress = card._flipTarget;
+        if (card.flipProgress < card._flipTarget) {
+          card.flipProgress = Math.min(card._flipTarget, card.flipProgress + delta);
+        } else if (card.flipProgress > card._flipTarget) {
+          card.flipProgress = Math.max(card._flipTarget, card.flipProgress - delta);
+        }
+        card.flipped = card.flipProgress >= 0.5;
+        if (card.flipProgress === card._flipTarget) {
           card.flipped = card._flipTarget === 1;
           card._flipTarget = undefined;
         }
@@ -1650,20 +2284,40 @@
   }
 
   // ── Input Handling ──────────────────────────────────────
-  function getCardAt(px, py) {
+  function toCanvasCoords(px, py) {
     const rect = canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
-    const sx = ((px - rect.left) / rect.width) * layout.vw;
-    const sy = ((py - rect.top) / rect.height) * layout.vh;
+    return {
+      x: ((px - rect.left) / rect.width) * layout.vw,
+      y: ((py - rect.top) / rect.height) * layout.vh,
+    };
+  }
+
+  function isMuteButtonHit(px, py) {
+    if (!muteBtnRect) return false;
+    const pt = toCanvasCoords(px, py);
+    if (!pt) return false;
+    const pad = 4;
+    return (
+      pt.x >= muteBtnRect.x - pad &&
+      pt.x <= muteBtnRect.x + muteBtnRect.w + pad &&
+      pt.y >= muteBtnRect.y - pad &&
+      pt.y <= muteBtnRect.y + muteBtnRect.h + pad
+    );
+  }
+
+  function getCardAt(px, py) {
+    const pt = toCanvasCoords(px, py);
+    if (!pt) return null;
     for (let r = 0; r < GRID_ROWS; r++) {
       for (let c = 0; c < GRID_COLS; c++) {
         const cx = layout.cardX(c);
         const cy = layout.cardY(r);
         if (
-          sx >= cx &&
-          sx <= cx + layout.cardW &&
-          sy >= cy &&
-          sy <= cy + layout.cardH
+          pt.x >= cx &&
+          pt.x <= cx + layout.cardW &&
+          pt.y >= cy &&
+          pt.y <= cy + layout.cardH
         ) {
           return { row: r, col: c };
         }
@@ -1672,30 +2326,41 @@
     return null;
   }
 
+  function canRestartFromEnd() {
+    return (
+      (gState === STATE.WIN || gState === STATE.LOSE) &&
+      performance.now() - endScreenAt >= END_GRACE_MS
+    );
+  }
+
   function handleInput(row, col) {
     if (gState === STATE.TITLE) {
       startGame();
       return;
     }
     if (gState === STATE.WIN || gState === STATE.LOSE) {
-      startGame();
+      if (canRestartFromEnd()) startGame();
       return;
     }
     if (gState === STATE.PLAYING) {
+      selectRow = row;
+      selectCol = col;
       selectCard(row, col);
     }
   }
 
   // Mouse
   canvas.addEventListener("click", (e) => {
+    if (performance.now() - lastTouchTime < TOUCH_GHOST_MS) return;
+    SFX.unlock();
+    if (isMuteButtonHit(e.clientX, e.clientY)) {
+      SFX.toggleMute();
+      return;
+    }
     const hit = getCardAt(e.clientX, e.clientY);
     if (hit) {
       handleInput(hit.row, hit.col);
-    } else if (
-      gState === STATE.TITLE ||
-      gState === STATE.WIN ||
-      gState === STATE.LOSE
-    ) {
+    } else if (gState === STATE.TITLE || canRestartFromEnd()) {
       startGame();
     }
   });
@@ -1705,16 +2370,20 @@
     "touchstart",
     (e) => {
       e.preventDefault();
-      if (!e.touches || e.touches.length === 0) return;
-      const touch = e.touches[0];
+      SFX.unlock();
+      lastTouchTime = performance.now();
+      const touch =
+        (e.changedTouches && e.changedTouches[0]) ||
+        (e.touches && e.touches[0]);
+      if (!touch) return;
+      if (isMuteButtonHit(touch.clientX, touch.clientY)) {
+        SFX.toggleMute();
+        return;
+      }
       const hit = getCardAt(touch.clientX, touch.clientY);
       if (hit) {
         handleInput(hit.row, hit.col);
-      } else if (
-        gState === STATE.TITLE ||
-        gState === STATE.WIN ||
-        gState === STATE.LOSE
-      ) {
+      } else if (gState === STATE.TITLE || canRestartFromEnd()) {
         startGame();
       }
     },
@@ -1724,35 +2393,72 @@
   // Keyboard
   window.addEventListener("keydown", (e) => {
     if (
+      e.key === "ArrowUp" ||
+      e.key === "ArrowDown" ||
+      e.key === "ArrowLeft" ||
+      e.key === "ArrowRight" ||
+      e.key === " "
+    ) {
+      e.preventDefault();
+    }
+
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    SFX.unlock();
+
+    if (e.key === "m" || e.key === "M") {
+      if (!e.repeat) SFX.toggleMute();
+      return;
+    }
+
+    if (
       gState === STATE.TITLE ||
       gState === STATE.WIN ||
       gState === STATE.LOSE
     ) {
-      if (MODIFIER_KEYS.has(e.key)) return;
-      startGame();
+      if (e.repeat) return;
+      if (IGNORED_START_KEYS.has(e.key)) return;
+      if (gState === STATE.TITLE || canRestartFromEnd()) {
+        startGame();
+      }
       return;
     }
     if (gState === STATE.PLAYING) {
       switch (e.key) {
-        case "ArrowUp":
-          e.preventDefault();
-          selectRow = Math.max(0, selectRow - 1);
+        case "ArrowUp": {
+          const next = Math.max(0, selectRow - 1);
+          if (next !== selectRow) {
+            selectRow = next;
+            SFX.cursorMove();
+          }
           break;
-        case "ArrowDown":
-          e.preventDefault();
-          selectRow = Math.min(GRID_ROWS - 1, selectRow + 1);
+        }
+        case "ArrowDown": {
+          const next = Math.min(GRID_ROWS - 1, selectRow + 1);
+          if (next !== selectRow) {
+            selectRow = next;
+            SFX.cursorMove();
+          }
           break;
-        case "ArrowLeft":
-          e.preventDefault();
-          selectCol = Math.max(0, selectCol - 1);
+        }
+        case "ArrowLeft": {
+          const next = Math.max(0, selectCol - 1);
+          if (next !== selectCol) {
+            selectCol = next;
+            SFX.cursorMove();
+          }
           break;
-        case "ArrowRight":
-          e.preventDefault();
-          selectCol = Math.min(GRID_COLS - 1, selectCol + 1);
+        }
+        case "ArrowRight": {
+          const next = Math.min(GRID_COLS - 1, selectCol + 1);
+          if (next !== selectCol) {
+            selectCol = next;
+            SFX.cursorMove();
+          }
           break;
+        }
         case "Enter":
         case " ":
-          e.preventDefault();
+          if (e.repeat) return;
           selectCard(selectRow, selectCol);
           break;
       }
@@ -1762,9 +2468,16 @@
   // ── Main Loop ───────────────────────────────────────────
   let lastTime = performance.now();
 
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      lastTime = performance.now();
+    }
+  });
+
   function gameLoop(now) {
     const rawDt = now - lastTime;
     const dt = Math.max(0, rawDt);
+    const simDt = Math.min(dt, 100);
     const visualDt = Math.min(dt, 50);
     lastTime = now;
 
@@ -1780,39 +2493,65 @@
       resize();
     }
 
-    // Update timer
-    if (gState === STATE.PLAYING || gState === STATE.PREVIEW) {
-      timerAccum += dt;
+    // Update timer (PLAYING only)
+    if (gState === STATE.PLAYING) {
+      timerAccum += simDt;
       if (timerAccum >= 1000) {
         const elapsed = Math.floor(timerAccum / 1000);
         timerAccum -= elapsed * 1000;
+        const prevTimer = timer;
         timer = Math.max(0, timer - elapsed);
         if (timer <= 0) {
           timer = 0;
           gState = STATE.LOSE;
+          pendingAction = null;
+          endScreenAt = performance.now();
+          SFX.lose();
+        } else if (timer !== prevTimer && (timer === 30 || (timer <= 10 && timer > 0))) {
+          SFX.lowTimeTick(timer);
         }
       }
     }
 
-    // End preview
-    if (gState === STATE.PREVIEW && now >= previewEnd) {
-      gState = STATE.PLAYING;
-      for (const card of cards) {
-        card.flipped = false;
-        card.flipProgress = 0;
-        card._flipTarget = undefined;
-        card.matched = false;
+    // Update preview countdown
+    if (gState === STATE.PREVIEW) {
+      previewRemaining = Math.max(0, previewRemaining - simDt);
+      const count = Math.max(1, Math.ceil(previewRemaining / 1000));
+      if (previewRemaining > 0 && count !== lastPreviewCount) {
+        lastPreviewCount = count;
+        SFX.previewTick(count);
+      }
+      if (previewRemaining <= 0) {
+        gState = STATE.PLAYING;
+        for (const card of cards) {
+          card._flipTarget = 0;
+          card.matched = false;
+        }
+        locked = false;
+        animating = false;
+        pendingAction = null;
+        SFX.previewFlipDown();
       }
     }
 
-    // Update flips & particles
-    updateFlips(visualDt);
+    // Update deterministic flip animations & pending game action
+    updateFlips(simDt);
+    if (pendingAction && gState === STATE.PLAYING) {
+      pendingAction.remaining -= simDt;
+      if (pendingAction.remaining <= 0) {
+        const fn = pendingAction.fn;
+        pendingAction = null;
+        fn();
+      }
+    }
+
     updateParticles(visualDt);
 
     // Draw
     frameTextBoxes = [];
     lastOverlayRect = null;
     lastModalRect = null;
+    muteBtnRect = null;
 
     switch (gState) {
       case STATE.TITLE:
@@ -1845,8 +2584,15 @@
         timer,
         misses,
         score,
+        matchStreak,
+        locked,
+        animating,
+        previewRemaining,
+        endScreenAt,
         selectRow,
         selectCol,
+        audio: SFX.getState(),
+        muteBtnRect: muteBtnRect ? { ...muteBtnRect } : null,
         layout: layout
           ? {
               vw: layout.vw,
