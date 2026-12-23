@@ -6,25 +6,50 @@
 (() => {
   "use strict";
 
-  // ── Arne16 Palette ──────────────────────────────────────
-  const ARNE = {
-    BLACK: "#000000",
-    GRAY: "#9D9D9D",
-    WHITE: "#FFFFFF",
-    RED: "#BE2633",
-    PINK: "#E06F8B",
-    BROWN: "#493C2B",
-    DARK_ORANGE: "#A46422",
-    ORANGE: "#EB8931",
-    YELLOW: "#F7E26B",
-    DARK_TEAL: "#2F484E",
-    GREEN: "#44891A",
-    LIME: "#A3CE27",
-    DARK_NAVY: "#1B2632",
-    BLUE: "#005784",
-    LIGHT_BLUE: "#31A2F2",
-    LIGHT_CYAN: "#B2DCEF",
+  // ── Comfort44s Palette (strict) ─────────────────────────
+  const PAL = {
+    BG:           "#31222c",
+    GRID:         "#402b55",
+    CARD_FACE:    "#332d58",
+    CARD_MATCHED: "#3b265e",
+    CARD_BACK:    "#2f3f60",
+    CARD_BACK_IN: "#3f5d92",
+    PANEL:        "#332d58",
+    WELL:         "#31222c",
+    BEZEL:        "#4c428d",
+    WHITE:        "#ededed",
+    GRAY:         "#bab59e",
+    LAVENDER:     "#c9c7ec",
+    MUTED:        "#8b7c99",
+    CYAN:         "#8ed3dc",
+    ICE:          "#c0edef",
+    BLUE:         "#619cc3",
+    ROYAL:        "#397cbe",
+    BLUE_DK:      "#2c4172",
+    GREEN:        "#60b37e",
+    TEAL:         "#4e7a80",
+    MINT:         "#b3daa3",
+    LIME:         "#cfe8b7",
+    GOLD:         "#f7e5b2",
+    TAN:          "#ecaf83",
+    ORANGE:       "#dd8a5b",
+    PEACH:        "#fcc48d",
+    RED:          "#e64e4b",
+    ROSE_DK:      "#904a5d",
+    PINK:         "#f49cae",
+    BLUSH:        "#f7d2bb",
+    MAGENTA:      "#df529e",
+    PURPLE:       "#943ca6",
+    PLUM:         "#58307b",
   };
+
+  function rgba(hex, alpha) {
+    const h = hex.replace("#", "");
+    const r = parseInt(h.slice(0, 2), 16);
+    const g = parseInt(h.slice(2, 4), 16);
+    const b = parseInt(h.slice(4, 6), 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
 
   // ── Shapes (8 unique) ───────────────────────────────────
   const SHAPES = [
@@ -38,17 +63,28 @@
     "hexagon",
   ];
 
-  // Colors used for card pairs (8 distinct, from Arne16 minus neutrals)
+  // 8 perceptually distinct card pair colors (Comfort44s, min ΔE ≥ 33.2)
   const PAIR_COLORS = [
-    ARNE.RED,
-    ARNE.PINK,
-    ARNE.ORANGE,
-    ARNE.YELLOW,
-    ARNE.GREEN,
-    ARNE.LIGHT_BLUE,
-    ARNE.LIME,
-    ARNE.DARK_ORANGE,
+    PAL.RED,     // circle   — Coral Red
+    PAL.ROYAL,   // square   — Cerulean Blue
+    PAL.GREEN,   // triangle — Mint Emerald
+    PAL.GOLD,    // star     — Butter Gold
+    PAL.PINK,    // heart    — Blossom Pink
+    PAL.ICE,     // diamond  — Glacial Cyan
+    PAL.PURPLE,  // pentagon — Royal Orchid
+    PAL.ORANGE,  // hexagon  — Terracotta Orange
   ];
+
+  const PAIR_RAMPS = {
+    [PAL.RED]:    { dark: PAL.ROSE_DK, light: PAL.PINK },
+    [PAL.ROYAL]:  { dark: PAL.BLUE_DK, light: PAL.CYAN },
+    [PAL.GREEN]:  { dark: PAL.TEAL,    light: PAL.MINT },
+    [PAL.GOLD]:   { dark: PAL.TAN,     light: PAL.WHITE },
+    [PAL.PINK]:   { dark: PAL.MAGENTA, light: PAL.BLUSH },
+    [PAL.ICE]:    { dark: PAL.BLUE,    light: PAL.WHITE },
+    [PAL.PURPLE]: { dark: PAL.PLUM,    light: PAL.MAGENTA },
+    [PAL.ORANGE]: { dark: PAL.ROSE_DK, light: PAL.PEACH },
+  };
 
   // ── Game States ─────────────────────────────────────────
   const STATE = {
@@ -1007,7 +1043,7 @@
   function drawFittedText(text, x, y, maxWidth, idealSize, opts = {}) {
     const {
       weight = "normal",
-      color = ARNE.WHITE,
+      color = PAL.WHITE,
       align = "center",
       baseline = "middle",
       minSize = 8,
@@ -1090,7 +1126,7 @@
   function drawBackground() {
     const vw = layout.vw;
     const vh = layout.vh;
-    ctx.fillStyle = ARNE.BLACK;
+    ctx.fillStyle = PAL.BG;
     ctx.fillRect(0, 0, vw, vh);
 
     const gridStep = clamp(Math.round(Math.min(vw, vh) / 16), 28, 56);
@@ -1099,8 +1135,8 @@
     const startX = cx - Math.ceil(cx / gridStep) * gridStep;
     const startY = cy - Math.ceil(cy / gridStep) * gridStep;
 
-    ctx.strokeStyle = ARNE.DARK_NAVY;
-    ctx.lineWidth = 0.5;
+    ctx.strokeStyle = PAL.GRID;
+    ctx.lineWidth = 0.75;
     ctx.beginPath();
     for (let x = startX; x <= vw; x += gridStep) {
       ctx.moveTo(x, 0);
@@ -1129,60 +1165,65 @@
   }
 
   function drawShape(shape, cx, cy, size, color) {
-    ctx.fillStyle = color;
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 2;
+    const ramp = PAIR_RAMPS[color] || { dark: PAL.BG, light: PAL.WHITE };
+    const trace = (ox, oy, sz) => {
+      switch (shape) {
+        case "circle":
+          ctx.beginPath();
+          ctx.arc(ox, oy, sz, 0, Math.PI * 2);
+          break;
+        case "square":
+          ctx.beginPath();
+          ctx.rect(ox - sz, oy - sz, sz * 2, sz * 2);
+          break;
+        case "triangle":
+          ctx.beginPath();
+          ctx.moveTo(ox, oy - sz * 1.1);
+          ctx.lineTo(ox + sz * 1.1, oy + sz * 0.85);
+          ctx.lineTo(ox - sz * 1.1, oy + sz * 0.85);
+          ctx.closePath();
+          break;
+        case "star":
+          drawStarPath(ox, oy, 5, sz * 1.2, sz * 0.5);
+          break;
+        case "heart":
+          drawHeartPath(ox, oy, sz * 1.1);
+          break;
+        case "diamond":
+          ctx.beginPath();
+          ctx.moveTo(ox, oy - sz * 1.2);
+          ctx.lineTo(ox + sz * 0.8, oy);
+          ctx.lineTo(ox, oy + sz * 1.2);
+          ctx.lineTo(ox - sz * 0.8, oy);
+          ctx.closePath();
+          break;
+        case "pentagon":
+          drawPolygon(ox, oy, 5, sz * 1.2, false);
+          break;
+        case "hexagon":
+          drawPolygon(ox, oy, 6, sz * 1.2, false);
+          break;
+      }
+    };
+
+    ctx.save();
     ctx.lineJoin = "round";
+    trace(cx, cy, size);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.strokeStyle = ramp.dark;
+    ctx.lineWidth = Math.max(1.5, size * 0.14);
+    ctx.stroke();
 
-    switch (shape) {
-      case "circle":
-        ctx.beginPath();
-        ctx.arc(cx, cy, size, 0, Math.PI * 2);
-        ctx.fill();
-        break;
-
-      case "square":
-        ctx.fillRect(cx - size, cy - size, size * 2, size * 2);
-        break;
-
-      case "triangle":
-        ctx.beginPath();
-        ctx.moveTo(cx, cy - size * 1.1);
-        ctx.lineTo(cx + size * 1.1, cy + size * 0.85);
-        ctx.lineTo(cx - size * 1.1, cy + size * 0.85);
-        ctx.closePath();
-        ctx.fill();
-        break;
-
-      case "star":
-        drawStar(cx, cy, 5, size * 1.2, size * 0.5);
-        break;
-
-      case "heart":
-        drawHeart(cx, cy, size * 1.1);
-        break;
-
-      case "diamond":
-        ctx.beginPath();
-        ctx.moveTo(cx, cy - size * 1.2);
-        ctx.lineTo(cx + size * 0.8, cy);
-        ctx.lineTo(cx, cy + size * 1.2);
-        ctx.lineTo(cx - size * 0.8, cy);
-        ctx.closePath();
-        ctx.fill();
-        break;
-
-      case "pentagon":
-        drawPolygon(cx, cy, 5, size * 1.2);
-        break;
-
-      case "hexagon":
-        drawPolygon(cx, cy, 6, size * 1.2);
-        break;
-    }
+    // Inner top-left jewel gleam strictly from Comfort44s ramp
+    trace(cx - size * 0.12, cy - size * 0.14, size * 0.52);
+    ctx.fillStyle = ramp.light;
+    ctx.globalAlpha = 0.52;
+    ctx.fill();
+    ctx.restore();
   }
 
-  function drawStar(cx, cy, points, outerR, innerR) {
+  function drawStarPath(cx, cy, points, outerR, innerR) {
     ctx.beginPath();
     for (let i = 0; i < points * 2; i++) {
       const r = i % 2 === 0 ? outerR : innerR;
@@ -1193,10 +1234,9 @@
       else ctx.lineTo(x, y);
     }
     ctx.closePath();
-    ctx.fill();
   }
 
-  function drawHeart(cx, cy, size) {
+  function drawHeartPath(cx, cy, size) {
     ctx.beginPath();
     const s = size * 0.55;
     ctx.moveTo(cx, cy + s * 0.8);
@@ -1217,6 +1257,15 @@
       cy + s * 0.8,
     );
     ctx.closePath();
+  }
+
+  function drawStar(cx, cy, points, outerR, innerR) {
+    drawStarPath(cx, cy, points, outerR, innerR);
+    ctx.fill();
+  }
+
+  function drawHeart(cx, cy, size) {
+    drawHeartPath(cx, cy, size);
     ctx.fill();
   }
 
@@ -1257,7 +1306,7 @@
     if (faceUp) {
       drawRoundedRect(x, y, w, h, r);
       if (card.matched) {
-        ctx.fillStyle = "#0a1a2a";
+        ctx.fillStyle = PAL.CARD_MATCHED;
         ctx.fill();
         ctx.strokeStyle = card.color;
         ctx.lineWidth = clamp(minSide * 0.032, 2, 3.5);
@@ -1272,10 +1321,17 @@
         drawShape(card.shape, cx, cy, shapeSize, card.color);
         ctx.restore();
       } else {
-        ctx.fillStyle = ARNE.DARK_NAVY;
+        ctx.fillStyle = PAL.CARD_FACE;
         ctx.fill();
-        ctx.strokeStyle = ARNE.LIGHT_BLUE;
+        ctx.strokeStyle = PAL.CYAN;
         ctx.lineWidth = clamp(minSide * 0.022, 1.5, 2.5);
+        ctx.stroke();
+
+        // Subtle inner bezel
+        const bz = clamp(Math.round(minSide * 0.045), 3, 6);
+        drawRoundedRect(x + bz, y + bz, w - bz * 2, h - bz * 2, Math.max(2, r - bz));
+        ctx.strokeStyle = PAL.BEZEL;
+        ctx.lineWidth = 1;
         ctx.stroke();
 
         const labelBandH = clamp(Math.round(h * 0.21), 13, 24);
@@ -1293,7 +1349,7 @@
         const labelMaxW = Math.max(12, w - cardPad * 2);
         const labelIdeal = clamp(minSide * 0.115, 8, 14);
         drawFittedText(card.shape.toUpperCase(), cx, labelY, labelMaxW, labelIdeal, {
-          color: ARNE.GRAY,
+          color: PAL.LAVENDER,
           align: "center",
           baseline: "middle",
           minSize: 7,
@@ -1302,24 +1358,31 @@
         });
       }
     } else {
-      // Face down — cyberpunk pattern
+      // Face down — Comfort44s layered pattern
       drawRoundedRect(x, y, w, h, r);
-      ctx.fillStyle = ARNE.DARK_TEAL;
+      ctx.fillStyle = PAL.CARD_BACK;
       ctx.fill();
-      ctx.strokeStyle = ARNE.LIGHT_BLUE;
+      ctx.strokeStyle = PAL.CYAN;
       ctx.lineWidth = clamp(minSide * 0.022, 1.5, 2.5);
+      ctx.stroke();
+
+      const bz = clamp(Math.round(minSide * 0.075), 4, 9);
+      drawRoundedRect(x + bz, y + bz, w - bz * 2, h - bz * 2, Math.max(2, r - bz));
+      ctx.strokeStyle = PAL.CARD_BACK_IN;
+      ctx.lineWidth = 1.2;
       ctx.stroke();
 
       const cx = x + w / 2;
       const cy = y + h / 2;
 
       ctx.save();
-      ctx.strokeStyle = ARNE.LIGHT_BLUE;
-      ctx.globalAlpha = 0.6;
+      ctx.strokeStyle = PAL.BLUE;
+      ctx.globalAlpha = 0.85;
       ctx.lineWidth = clamp(minSide * 0.015, 1, 2);
       drawPolygon(cx, cy, 6, minSide * 0.28, false);
       ctx.stroke();
 
+      ctx.strokeStyle = PAL.CYAN;
       const dH = minSide * 0.14;
       const dW = minSide * 0.1;
       ctx.beginPath();
@@ -1334,9 +1397,9 @@
       const inset = clamp(Math.round(minSide * 0.045), 3, 7);
       const accent = clamp(Math.round(minSide * 0.12), 7, 16);
       ctx.save();
-      ctx.strokeStyle = ARNE.LIME;
+      ctx.strokeStyle = PAL.MINT;
       ctx.lineWidth = clamp(minSide * 0.02, 1.5, 2.5);
-      ctx.globalAlpha = 0.7;
+      ctx.globalAlpha = 0.8;
 
       // Top-left
       ctx.beginPath();
@@ -1372,10 +1435,10 @@
 
   // ── Draw HUD ────────────────────────────────────────────
   function getTimerBarColor(pct) {
-    if (pct < 0.25) return ARNE.RED;
-    if (pct < 0.5) return ARNE.ORANGE;
-    if (pct < 0.75) return ARNE.YELLOW;
-    return ARNE.LIGHT_BLUE;
+    if (pct < 0.25) return PAL.RED;
+    if (pct < 0.5) return PAL.ORANGE;
+    if (pct < 0.75) return PAL.GOLD;
+    return PAL.CYAN;
   }
 
   function formatTime(t) {
@@ -1391,16 +1454,16 @@
 
     ctx.save();
     drawRoundedRect(rect.x, rect.y, rect.w, rect.h, r);
-    ctx.fillStyle = muted ? "rgba(190, 38, 51, 0.22)" : "rgba(27, 38, 50, 0.85)";
+    ctx.fillStyle = muted ? rgba(PAL.RED, 0.24) : rgba(PAL.PANEL, 0.88);
     ctx.fill();
-    ctx.strokeStyle = muted ? ARNE.RED : "rgba(49, 162, 242, 0.55)";
+    ctx.strokeStyle = muted ? PAL.RED : rgba(PAL.CYAN, 0.6);
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
     const cx = rect.x + rect.w / 2;
     const cy = rect.y + rect.h / 2;
     const s = Math.min(rect.w, rect.h) * 0.26;
-    const col = muted ? ARNE.RED : ARNE.LIGHT_CYAN;
+    const col = muted ? PAL.RED : PAL.ICE;
 
     // Speaker cone
     ctx.fillStyle = col;
@@ -1454,9 +1517,9 @@
     const radius = clamp(Math.round(h * 0.16), 6, 12);
 
     drawRoundedRect(x, y, w, h, radius);
-    ctx.fillStyle = "rgba(27, 38, 50, 0.68)";
+    ctx.fillStyle = rgba(PAL.PANEL, 0.78);
     ctx.fill();
-    ctx.strokeStyle = "rgba(49, 162, 242, 0.35)";
+    ctx.strokeStyle = rgba(PAL.CYAN, 0.4);
     ctx.lineWidth = 1;
     ctx.stroke();
 
@@ -1471,7 +1534,7 @@
     const barY = y + padY;
 
     drawRoundedRect(barX, barY, barW, barH, barH / 2);
-    ctx.fillStyle = ARNE.DARK_NAVY;
+    ctx.fillStyle = PAL.WELL;
     ctx.fill();
 
     const pct = Math.max(0, timer / TIME_LIMIT);
@@ -1487,7 +1550,7 @@
     const found = cards.filter((c) => c.matched).length / 2;
 
     drawFittedText(`MISSES: ${misses}`, barX, textY, barW * 0.34, clamp(h * 0.25, 10, 16), {
-      color: ARNE.RED,
+      color: PAL.RED,
       align: "left",
       baseline: "middle",
       minSize: 8,
@@ -1497,7 +1560,7 @@
 
     drawFittedText(formatTime(timer), barX + barW / 2, textY, barW * 0.24, clamp(h * 0.34, 13, 22), {
       weight: "bold",
-      color: ARNE.WHITE,
+      color: PAL.WHITE,
       align: "center",
       baseline: "middle",
       minSize: 10,
@@ -1506,7 +1569,7 @@
     });
 
     drawFittedText(`PAIRS: ${found}/${TOTAL_PAIRS}`, barX + barW, textY, barW * 0.34, clamp(h * 0.25, 10, 16), {
-      color: ARNE.LIME,
+      color: PAL.MINT,
       align: "right",
       baseline: "middle",
       minSize: 8,
@@ -1527,15 +1590,15 @@
     const radius = clamp(Math.round(Math.min(w, h) * 0.05), 8, 16);
 
     drawRoundedRect(x, y, w, h, radius);
-    ctx.fillStyle = "rgba(27, 38, 50, 0.72)";
+    ctx.fillStyle = rgba(PAL.PANEL, 0.8);
     ctx.fill();
-    ctx.strokeStyle = "rgba(49, 162, 242, 0.45)";
+    ctx.strokeStyle = rgba(PAL.CYAN, 0.45);
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
     // Top accent bar
     const accentPad = clamp(Math.round(w * 0.08), 8, 16);
-    ctx.fillStyle = ARNE.LIGHT_BLUE;
+    ctx.fillStyle = PAL.CYAN;
     ctx.fillRect(x + accentPad, y + 2, w - accentPad * 2, 2);
 
     const padX = clamp(Math.round(w * 0.08), 10, 22);
@@ -1577,7 +1640,7 @@
       clamp(w * 0.095, 10, 18),
       {
         weight: "bold",
-        color: ARNE.LIGHT_BLUE,
+        color: PAL.CYAN,
         align: "left",
         baseline: "middle",
         minSize: 8,
@@ -1595,15 +1658,15 @@
 
     // Timer Box
     drawRoundedRect(x + padX, curY, innerW, timerBoxH, 8);
-    ctx.fillStyle = "rgba(10, 18, 28, 0.8)";
+    ctx.fillStyle = rgba(PAL.WELL, 0.85);
     ctx.fill();
-    ctx.strokeStyle = "rgba(49, 162, 242, 0.25)";
+    ctx.strokeStyle = rgba(PAL.CYAN, 0.3);
     ctx.lineWidth = 1;
     ctx.stroke();
 
     const boxInnerW = innerW - 16;
     drawFittedText("TIME", cx, curY + timerBoxH * 0.22, boxInnerW, clamp(timerBoxH * 0.18, 9, 13), {
-      color: ARNE.GRAY,
+      color: PAL.GRAY,
       align: "center",
       baseline: "middle",
       minSize: 8,
@@ -1619,7 +1682,7 @@
       clamp(Math.min(boxInnerW * 0.28, timerBoxH * 0.34), 16, 34),
       {
         weight: "bold",
-        color: ARNE.WHITE,
+        color: PAL.WHITE,
         align: "center",
         baseline: "middle",
         minSize: 12,
@@ -1633,7 +1696,7 @@
     const barX = x + padX + 10;
     const barY = curY + timerBoxH * 0.82 - barH / 2;
     drawRoundedRect(barX, barY, barW, barH, barH / 2);
-    ctx.fillStyle = ARNE.DARK_NAVY;
+    ctx.fillStyle = PAL.PANEL;
     ctx.fill();
 
     const pct = Math.max(0, timer / TIME_LIMIT);
@@ -1647,14 +1710,14 @@
     // Pairs Stat Box
     const found = cards.filter((c) => c.matched).length / 2;
     drawRoundedRect(x + padX, curY, innerW, statBoxH, 8);
-    ctx.fillStyle = "rgba(10, 18, 28, 0.8)";
+    ctx.fillStyle = rgba(PAL.WELL, 0.85);
     ctx.fill();
-    ctx.strokeStyle = "rgba(163, 206, 39, 0.35)";
+    ctx.strokeStyle = rgba(PAL.GREEN, 0.4);
     ctx.lineWidth = 1;
     ctx.stroke();
 
     drawFittedText("PAIRS", cx, curY + statBoxH * 0.28, boxInnerW, clamp(statBoxH * 0.22, 9, 13), {
-      color: ARNE.GRAY,
+      color: PAL.GRAY,
       align: "center",
       baseline: "middle",
       minSize: 8,
@@ -1669,7 +1732,7 @@
       clamp(Math.min(boxInnerW * 0.24, statBoxH * 0.36), 14, 28),
       {
         weight: "bold",
-        color: ARNE.LIME,
+        color: PAL.GREEN,
         align: "center",
         baseline: "middle",
         minSize: 11,
@@ -1681,14 +1744,14 @@
 
     // Misses Stat Box
     drawRoundedRect(x + padX, curY, innerW, statBoxH, 8);
-    ctx.fillStyle = "rgba(10, 18, 28, 0.8)";
+    ctx.fillStyle = rgba(PAL.WELL, 0.85);
     ctx.fill();
-    ctx.strokeStyle = "rgba(190, 38, 51, 0.35)";
+    ctx.strokeStyle = rgba(PAL.RED, 0.4);
     ctx.lineWidth = 1;
     ctx.stroke();
 
     drawFittedText("MISSES", cx, curY + statBoxH * 0.28, boxInnerW, clamp(statBoxH * 0.22, 9, 13), {
-      color: ARNE.GRAY,
+      color: PAL.GRAY,
       align: "center",
       baseline: "middle",
       minSize: 8,
@@ -1703,7 +1766,7 @@
       clamp(Math.min(boxInnerW * 0.24, statBoxH * 0.36), 14, 28),
       {
         weight: "bold",
-        color: ARNE.RED,
+        color: PAL.RED,
         align: "center",
         baseline: "middle",
         minSize: 11,
@@ -1715,7 +1778,7 @@
     if (showFooter) {
       const footerY = y + h - padY - footerH / 2;
       drawFittedText("ARROWS + ENTER / TAP", cx, footerY, innerW, clamp(w * 0.058, 9, 12), {
-        color: ARNE.GRAY,
+        color: PAL.GRAY,
         align: "center",
         baseline: "middle",
         minSize: 8,
@@ -1748,9 +1811,9 @@
     const offset = Math.sin(performance.now() / 300) * amp;
 
     ctx.save();
-    ctx.strokeStyle = ARNE.LIME;
+    ctx.strokeStyle = PAL.MINT;
     ctx.lineWidth = clamp(minSide * 0.03, 2, 3.5);
-    ctx.shadowColor = ARNE.LIME;
+    ctx.shadowColor = PAL.MINT;
     ctx.shadowBlur = clamp(minSide * 0.08, 4, 10);
 
     // Top-left bracket
@@ -1794,9 +1857,7 @@
     const maxContentW = Math.min(inner.w, 920);
     const cx = inner.x + inner.w / 2;
 
-    const footerFont = clamp(Math.min(inner.w, inner.h) * 0.022, 9, 13);
-    const footerY = inner.y + inner.h - Math.max(6, Math.round(footerFont * 0.6));
-    const availH = Math.max(150, footerY - footerFont * 0.9 - inner.y - 8);
+    const availH = Math.max(150, inner.h - 16);
 
     const twoRows = maxContentW < 460;
     const singleControlLine = inner.h < 400 && maxContentW >= 440;
@@ -1853,11 +1914,11 @@
     // Title
     drawFittedText("FLASH PANIC", cx, curY + titleSize / 2, maxContentW, titleSize, {
       weight: "bold",
-      color: ARNE.LIGHT_BLUE,
+      color: PAL.CYAN,
       align: "center",
       baseline: "middle",
       minSize: 16,
-      shadowColor: ARNE.LIGHT_BLUE,
+      shadowColor: PAL.ROYAL,
       shadowBlur: 18 + Math.sin(titlePulse) * 8,
       layer: "title",
       id: "title:main",
@@ -1866,13 +1927,13 @@
 
     // Subtitle
     drawFittedText(
-      "MEMORY MATCH // CYBERPUNK EDITION",
+      "MEMORY MATCH // ARCADE EDITION",
       cx,
       curY + subSize / 2,
       maxContentW,
       subSize,
       {
-        color: ARNE.LIME,
+        color: PAL.MINT,
         align: "center",
         baseline: "middle",
         minSize: 9,
@@ -1923,7 +1984,7 @@
       promptSize,
       {
         weight: "bold",
-        color: ARNE.WHITE,
+        color: PAL.WHITE,
         align: "center",
         baseline: "middle",
         minSize: 10,
@@ -1943,7 +2004,7 @@
         maxContentW,
         ctrlSize,
         {
-          color: ARNE.GRAY,
+          color: PAL.GRAY,
           align: "center",
           baseline: "middle",
           minSize: 8,
@@ -1959,7 +2020,7 @@
         maxContentW,
         ctrlSize,
         {
-          color: ARNE.GRAY,
+          color: PAL.GRAY,
           align: "center",
           baseline: "middle",
           minSize: 8,
@@ -1974,7 +2035,7 @@
         maxContentW,
         ctrlSize,
         {
-          color: ARNE.GRAY,
+          color: PAL.GRAY,
           align: "center",
           baseline: "middle",
           minSize: 8,
@@ -1983,23 +2044,6 @@
         },
       );
     }
-
-    // Version footer
-    drawFittedText(
-      "v1.0 // ARNE16 PALETTE",
-      cx,
-      footerY,
-      maxContentW,
-      footerFont,
-      {
-        color: ARNE.DARK_TEAL,
-        align: "center",
-        baseline: "middle",
-        minSize: 8,
-        layer: "title",
-        id: "title:version",
-      },
-    );
 
     drawCornerMuteButton();
   }
@@ -2015,7 +2059,7 @@
 
     const b = layout.boardRect;
     const veilAlpha = 0.22 + 0.12 * Math.sin(performance.now() / 200);
-    ctx.fillStyle = `rgba(0, 0, 0, ${veilAlpha})`;
+    ctx.fillStyle = rgba(PAL.BG, veilAlpha);
     ctx.fillRect(b.x, b.y, b.w, b.h);
 
     const count = Math.max(1, Math.ceil(previewRemaining / 1000));
@@ -2027,12 +2071,12 @@
     lastOverlayRect = { x: badgeX, y: badgeY, w: badgeW, h: badgeH };
 
     drawRoundedRect(badgeX, badgeY, badgeW, badgeH, clamp(badgeH * 0.14, 8, 16));
-    ctx.fillStyle = "rgba(10, 18, 28, 0.94)";
+    ctx.fillStyle = rgba(PAL.CARD_MATCHED, 0.94);
     ctx.fill();
     ctx.save();
-    ctx.strokeStyle = ARNE.LIGHT_BLUE;
+    ctx.strokeStyle = PAL.CYAN;
     ctx.lineWidth = 2;
-    ctx.shadowColor = ARNE.LIGHT_BLUE;
+    ctx.shadowColor = PAL.CYAN;
     ctx.shadowBlur = 12;
     ctx.stroke();
     ctx.restore();
@@ -2047,7 +2091,7 @@
       clamp(badgeH * 0.42, 22, 54),
       {
         weight: "bold",
-        color: ARNE.LIGHT_BLUE,
+        color: PAL.CYAN,
         align: "center",
         baseline: "middle",
         minSize: 16,
@@ -2063,7 +2107,7 @@
       maxTextW,
       clamp(badgeH * 0.145, 10, 17),
       {
-        color: ARNE.LIGHT_CYAN,
+        color: PAL.ICE,
         align: "center",
         baseline: "middle",
         minSize: 8,
@@ -2097,7 +2141,7 @@
 
     drawParticles();
 
-    ctx.fillStyle = "rgba(0, 0, 0, 0.72)";
+    ctx.fillStyle = rgba(PAL.BG, 0.76);
     ctx.fillRect(0, 0, layout.vw, layout.vh);
 
     const inner = layout.innerRect;
@@ -2116,9 +2160,9 @@
     const modalY = inner.y + (inner.h - modalH) / 2;
     lastModalRect = { x: modalX, y: modalY, w: modalW, h: modalH };
 
-    const accent = isWin ? ARNE.LIME : ARNE.RED;
+    const accent = isWin ? PAL.MINT : PAL.RED;
     drawRoundedRect(modalX, modalY, modalW, modalH, clamp(Math.min(modalW, modalH) * 0.06, 10, 18));
-    ctx.fillStyle = "rgba(11, 18, 28, 0.94)";
+    ctx.fillStyle = rgba(PAL.CARD_MATCHED, 0.95);
     ctx.fill();
     ctx.save();
     ctx.strokeStyle = accent;
@@ -2178,7 +2222,7 @@
         text: `SCORE: ${score}`,
         size: clamp(Math.min(modalW * 0.08, modalH * 0.1), 16, 34),
         weight: "bold",
-        color: ARNE.YELLOW,
+        color: PAL.GOLD,
         gapAfter: clamp(availH * 0.05, 6, 18),
       });
       if (compact) {
@@ -2187,7 +2231,7 @@
           text: `TIME LEFT: ${Math.floor(timer)}s  |  MISSES: ${misses}`,
           size: clamp(modalH * 0.075, 11, 16),
           weight: "normal",
-          color: ARNE.GRAY,
+          color: PAL.GRAY,
           gapAfter: clamp(availH * 0.09, 10, 24),
         });
       } else {
@@ -2196,7 +2240,7 @@
           text: `TIME REMAINING: ${Math.floor(timer)}s`,
           size: clamp(modalH * 0.055, 12, 18),
           weight: "normal",
-          color: ARNE.GRAY,
+          color: PAL.GRAY,
           gapAfter: clamp(availH * 0.025, 4, 10),
         });
         rows.push({
@@ -2204,7 +2248,7 @@
           text: `MISSES: ${misses}`,
           size: clamp(modalH * 0.055, 12, 18),
           weight: "normal",
-          color: ARNE.GRAY,
+          color: PAL.GRAY,
           gapAfter: clamp(availH * 0.08, 10, 28),
         });
       }
@@ -2214,7 +2258,7 @@
         text: `PAIRS FOUND: ${matched}/${TOTAL_PAIRS}`,
         size: clamp(Math.min(modalW * 0.065, modalH * 0.08), 14, 24),
         weight: "bold",
-        color: ARNE.LIGHT_CYAN,
+        color: PAL.ICE,
         gapAfter: clamp(availH * 0.04, 6, 14),
       });
       rows.push({
@@ -2222,7 +2266,7 @@
         text: `MISSES: ${misses}`,
         size: clamp(modalH * 0.06, 12, 18),
         weight: "normal",
-        color: ARNE.GRAY,
+        color: PAL.GRAY,
         gapAfter: clamp(availH * 0.09, 10, 28),
       });
     }
@@ -2235,7 +2279,7 @@
         : "[ PRESS ANY KEY / TAP TO TRY AGAIN ]",
       size: clamp(modalW * 0.042, 11, 20),
       weight: "bold",
-      color: ARNE.WHITE,
+      color: PAL.WHITE,
       alpha,
       gapAfter: 0,
     });
