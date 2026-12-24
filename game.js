@@ -89,6 +89,7 @@
   // ── Game States ─────────────────────────────────────────
   const STATE = {
     TITLE: "title",
+    DIFFICULTY: "difficulty",
     PREVIEW: "preview",
     PLAYING: "playing",
     WIN: "win",
@@ -99,15 +100,55 @@
   const GRID_COLS = 4;
   const GRID_ROWS = 4;
   const TOTAL_PAIRS = 8;
-  const TIME_LIMIT = 300; // 5 minutes in seconds
+  const TIME_LIMIT = 300; // 5 minutes in seconds (Beginner)
+  const PRO_TIME_LIMIT = 45; // 45 seconds sprint (Pro)
   const PREVIEW_TIME = 3000; // 3 seconds preview
   const FLIP_DURATION = 260; // flip animation ms
   const MISMATCH_HOLD = 550; // ms to view mismatched pair before flipping back
   const END_GRACE_MS = 400; // end-screen accidental restart guard ms
+  const SCREEN_GRACE_MS = 200; // screen-transition accidental tap guard ms
   const TOUCH_GHOST_MS = 450; // ignore synthetic click after touchstart ms
   const MISS_PENALTY = 50;
   const POINTS_PER_SECOND = 5;
+  const PRO_POINTS_PER_SECOND = 25;
+  const BEST_TIME_NUMERATOR = 30000;
+  const BEST_TIME_OFFSET = 10;
   const MUTE_STORAGE_KEY = "flash-panic-muted";
+  const BEST_STORAGE_KEY = "flash-panic-best-v1";
+
+  const DIFFICULTY_ORDER = ["beginner", "pro", "best-time"];
+  const DIFFICULTIES = {
+    beginner: {
+      id: "beginner",
+      label: "BEGINNER",
+      badge: "5:00 TIMER",
+      desc: "Classic 5-min countdown",
+      timeLimit: TIME_LIMIT,
+      warnAt: 30,
+      accent: PAL.MINT,
+      accentDark: PAL.GREEN,
+    },
+    pro: {
+      id: "pro",
+      label: "PRO",
+      badge: "45s SPRINT",
+      desc: "Fast 45-sec countdown",
+      timeLimit: PRO_TIME_LIMIT,
+      warnAt: 15,
+      accent: PAL.ORANGE,
+      accentDark: PAL.RED,
+    },
+    "best-time": {
+      id: "best-time",
+      label: "BEST TIME",
+      badge: "NO LIMIT",
+      desc: "Solve fast & beat your score",
+      timeLimit: null,
+      warnAt: null,
+      accent: PAL.GOLD,
+      accentDark: PAL.CYAN,
+    },
+  };
   const IGNORED_START_KEYS = new Set([
     "Shift",
     "Control",
@@ -469,10 +510,10 @@
       });
     }
 
-    function lowTimeTick(t) {
+    function lowTimeTick(t, isWarn = false) {
       record(`lowTimeTick:${t}`);
       if (!canPlay()) return;
-      if (t === 30) {
+      if (isWarn || t === 30) {
         playTone({
           freq: 660,
           type: "triangle",
@@ -499,7 +540,7 @@
       }
     }
 
-    function win() {
+    function win(isNewBest = false) {
       record("win");
       if (!canPlay()) return;
       const arp = [523.25, 659.25, 783.99, 1046.5];
@@ -524,6 +565,17 @@
           gain: 0.11,
         });
       });
+      if (isNewBest) {
+        playTone({
+          freq: 1318.51,
+          type: "triangle",
+          start: chordStart + 0.14,
+          dur: 0.45,
+          gain: 0.16,
+          filterType: "lowpass",
+          filterFreq: 5200,
+        });
+      }
     }
 
     function lose() {
@@ -574,6 +626,98 @@
     };
   })();
 
+  // ── Personal Best Storage (localStorage, guarded) ───────
+  const BEST_STORE = (() => {
+    const records = {
+      beginner: { bestScore: 0 },
+      pro: { bestScore: 0 },
+      "best-time": { bestScore: 0, bestTimeMs: null },
+    };
+
+    try {
+      const raw = localStorage.getItem(BEST_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          for (const id of DIFFICULTY_ORDER) {
+            const entry = parsed[id];
+            if (entry && typeof entry === "object") {
+              const s = Number(entry.bestScore);
+              if (Number.isFinite(s) && s > 0) {
+                records[id].bestScore = Math.floor(s);
+              }
+              if (id === "best-time") {
+                const t = Number(entry.bestTimeMs);
+                if (Number.isFinite(t) && t > 0) {
+                  records[id].bestTimeMs = Math.round(t);
+                }
+              }
+            }
+          }
+        }
+      }
+    } catch (_) {
+      // Ignore storage / parse errors (private mode / sandboxed iframe)
+    }
+
+    function persist() {
+      try {
+        localStorage.setItem(BEST_STORAGE_KEY, JSON.stringify(records));
+      } catch (_) {
+        // Ignore storage errors
+      }
+    }
+
+    function get(modeId) {
+      const r = records[modeId] || records.beginner;
+      return { ...r };
+    }
+
+    function getAll() {
+      return {
+        beginner: { ...records.beginner },
+        pro: { ...records.pro },
+        "best-time": { ...records["best-time"] },
+      };
+    }
+
+    function recordWin(modeId, newScore, newElapsedMs) {
+      const id = records[modeId] ? modeId : "beginner";
+      const rec = records[id];
+      const prevBestScore = rec.bestScore;
+      const prevBestTimeMs = id === "best-time" ? rec.bestTimeMs : null;
+
+      const isNewBestScore = newScore > prevBestScore;
+      if (isNewBestScore) {
+        rec.bestScore = newScore;
+      }
+
+      let isNewBestTime = false;
+      if (id === "best-time") {
+        const roundedMs = Math.max(0, Math.round(newElapsedMs));
+        isNewBestTime = prevBestTimeMs === null || roundedMs < prevBestTimeMs;
+        if (isNewBestTime) {
+          rec.bestTimeMs = roundedMs;
+        }
+      }
+
+      if (isNewBestScore || isNewBestTime) {
+        persist();
+      }
+
+      return {
+        isNewBestScore,
+        isNewBestTime,
+        prevBestScore,
+        prevBestTimeMs,
+        bestScore: rec.bestScore,
+        bestTimeMs: id === "best-time" ? rec.bestTimeMs : null,
+      };
+    }
+
+    return { get, getAll, recordWin };
+  })();
+
   // ── Math Helpers ────────────────────────────────────────
   function clamp(val, min, max) {
     return Math.max(min, Math.min(max, val));
@@ -589,6 +733,9 @@
   let lastOverlayRect = null;
   let lastModalRect = null;
   let muteBtnRect = null;
+  let difficultyBtnRects = [];
+  let endBtnRects = { playAgain: null, changeMode: null };
+  let menuBtnRect = null;
 
   function getViewportSize() {
     const vv = window.visualViewport;
@@ -626,7 +773,7 @@
 
     // Candidate 1: Top HUD + Board below (portrait, square, narrow screens)
     const topCandidate = (() => {
-      const hudH = clamp(Math.round(safeH * 0.095), 48, 76);
+      const hudH = clamp(Math.round(safeH * 0.112), 56, 88);
       const hudGap = clamp(Math.round(safeH * 0.018), 8, 20);
       const availW = innerW;
       const availH = Math.max(120, innerH - hudH - hudGap);
@@ -799,6 +946,12 @@
   let lastTouchTime = 0;
   let particles = [];
   let roundId = 0;
+  let difficulty = "beginner";
+  let difficultyCursor = 0;
+  let elapsedMs = 0;
+  let lastWinMeta = null;
+  let endFocus = 0; // 0 = Play Again / Try Again, 1 = Change Mode
+  let screenEnteredAt = 0;
 
   // ── Card Initialization ─────────────────────────────────
   function initCards() {
@@ -830,17 +983,60 @@
     }
   }
 
+  // ── Scoring & Mode Transitions ──────────────────────────
+  function calculateScore(modeId, timerVal, elapsedMsVal, missCount) {
+    if (modeId === "pro") {
+      return Math.max(
+        1,
+        Math.floor(timerVal) * PRO_POINTS_PER_SECOND - missCount * MISS_PENALTY,
+      );
+    }
+    if (modeId === "best-time") {
+      const elapsedSec = Math.max(0, elapsedMsVal) / 1000;
+      return Math.max(
+        1,
+        Math.round(BEST_TIME_NUMERATOR / (elapsedSec + BEST_TIME_OFFSET)) -
+          missCount * MISS_PENALTY,
+      );
+    }
+    return Math.max(
+      1,
+      Math.floor(timerVal) * POINTS_PER_SECOND - missCount * MISS_PENALTY,
+    );
+  }
+
+  function enterDifficultySelect() {
+    roundId++;
+    pendingAction = null;
+    locked = false;
+    animating = false;
+    flippedCards = [];
+    gState = STATE.DIFFICULTY;
+    difficultyCursor = Math.max(0, DIFFICULTY_ORDER.indexOf(difficulty));
+    screenEnteredAt = performance.now();
+    SFX.cursorMove();
+  }
+
   // ── Start Game ──────────────────────────────────────────
-  function startGame() {
+  function startGame(modeId) {
+    if (modeId && DIFFICULTIES[modeId]) {
+      difficulty = modeId;
+      difficultyCursor = DIFFICULTY_ORDER.indexOf(modeId);
+    }
+    const mode = DIFFICULTIES[difficulty];
     roundId++;
     gState = STATE.PREVIEW;
     initCards();
-    timer = TIME_LIMIT;
+    timer = mode.timeLimit !== null ? mode.timeLimit : 0;
     timerAccum = 0;
+    elapsedMs = 0;
     misses = 0;
     score = 0;
     matchStreak = 0;
+    lastWinMeta = null;
+    endFocus = 0;
     endScreenAt = 0;
+    screenEnteredAt = performance.now();
     flippedCards = [];
     locked = false;
     animating = false;
@@ -929,13 +1125,12 @@
             spawnMatchParticles(first);
             // Check win
             if (cards.every((c) => c.matched)) {
-              score = Math.max(
-                1,
-                Math.floor(timer) * POINTS_PER_SECOND - misses * MISS_PENALTY,
-              );
+              score = calculateScore(difficulty, timer, elapsedMs, misses);
+              lastWinMeta = BEST_STORE.recordWin(difficulty, score, elapsedMs);
               gState = STATE.WIN;
               endScreenAt = performance.now();
-              SFX.win();
+              endFocus = 0;
+              SFX.win(lastWinMeta.isNewBestScore);
             } else {
               SFX.match(matchStreak);
             }
@@ -1447,6 +1642,60 @@
     return `${mins}:${secs.toString().padStart(2, "0")}`;
   }
 
+  function formatStopwatch(ms) {
+    const totalTenths = Math.floor(Math.max(0, ms) / 100);
+    const tenths = totalTenths % 10;
+    const totalSecs = Math.floor(totalTenths / 10);
+    const secs = totalSecs % 60;
+    const mins = Math.floor(totalSecs / 60);
+    return `${mins}:${secs.toString().padStart(2, "0")}.${tenths}`;
+  }
+
+  function getPaceBarState(mode, bestRec, found) {
+    if (mode.timeLimit !== null) {
+      const pct = clamp(timer / mode.timeLimit, 0, 1);
+      return { pct, color: getTimerBarColor(pct) };
+    }
+    if (bestRec.bestTimeMs && bestRec.bestTimeMs > 0) {
+      const pct = clamp(elapsedMs / bestRec.bestTimeMs, 0, 1);
+      let color = PAL.MINT;
+      if (pct >= 1) color = PAL.ORANGE;
+      else if (pct >= 0.75) color = PAL.GOLD;
+      return { pct, color };
+    }
+    return { pct: clamp(found / TOTAL_PAIRS, 0, 1), color: PAL.CYAN };
+  }
+
+  function drawMenuButton(rect, label, accent) {
+    menuBtnRect = { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
+    const r = clamp(Math.round(Math.min(rect.w, rect.h) * 0.24), 5, 9);
+    ctx.save();
+    drawRoundedRect(rect.x, rect.y, rect.w, rect.h, r);
+    ctx.fillStyle = rgba(PAL.PANEL, 0.9);
+    ctx.fill();
+    ctx.strokeStyle = rgba(accent || PAL.CYAN, 0.65);
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+
+    drawFittedText(
+      label,
+      rect.x + rect.w / 2,
+      rect.y + rect.h / 2,
+      Math.max(12, rect.w - 8),
+      clamp(rect.h * 0.44, 9, 13),
+      {
+        weight: "bold",
+        color: accent || PAL.CYAN,
+        align: "center",
+        baseline: "middle",
+        minSize: 7,
+        layer: "hud",
+        id: "hud:mode-btn",
+      },
+    );
+  }
+
   function drawMuteButton(rect) {
     muteBtnRect = { x: rect.x, y: rect.y, w: rect.w, h: rect.h };
     const muted = SFX.isMuted();
@@ -1515,90 +1764,162 @@
   function drawTopHUD() {
     const { x, y, w, h } = layout.hudRect;
     const radius = clamp(Math.round(h * 0.16), 6, 12);
+    const mode = DIFFICULTIES[difficulty];
+    const best = BEST_STORE.get(difficulty);
+    const found = cards.filter((c) => c.matched).length / 2;
 
     drawRoundedRect(x, y, w, h, radius);
     ctx.fillStyle = rgba(PAL.PANEL, 0.78);
     ctx.fill();
-    ctx.strokeStyle = rgba(PAL.CYAN, 0.4);
+    ctx.strokeStyle = rgba(mode.accent, 0.45);
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    const padX = clamp(Math.round(w * 0.03), 8, 18);
-    const padY = clamp(Math.round(h * 0.14), 6, 12);
-    const btnSz = clamp(Math.round(h - padY * 2), 26, 36);
-    const btnGap = clamp(Math.round(w * 0.02), 6, 12);
-    const contentW = Math.max(80, w - padX * 2 - btnSz - btnGap);
+    const padX = clamp(Math.round(w * 0.03), 8, 16);
+    const padY = clamp(Math.round(h * 0.11), 5, 10);
+    const muteSz = clamp(Math.round(h * 0.48), 24, 34);
+    const modeBtnW = clamp(Math.round(w * 0.17), 44, 68);
+    const btnGap = clamp(Math.round(w * 0.016), 5, 10);
+    const rightButtonsW = modeBtnW + btnGap + muteSz + btnGap;
     const barX = x + padX;
-    const barW = contentW;
-    const barH = clamp(Math.round(h * 0.16), 6, 10);
-    const barY = y + padY;
+    const barW = Math.max(80, w - padX * 2 - rightButtonsW);
 
+    // Band 1: Mode label (left) + Best score (right)
+    const metaH = clamp(Math.round(h * 0.24), 11, 18);
+    const metaY = y + padY + metaH / 2;
+    drawFittedText(
+      mode.label,
+      barX,
+      metaY,
+      barW * 0.46,
+      clamp(metaH * 0.85, 8, 13),
+      {
+        weight: "bold",
+        color: mode.accent,
+        align: "left",
+        baseline: "middle",
+        minSize: 7,
+        layer: "hud",
+        id: "hud:mode-label",
+      },
+    );
+
+    const bestLabel =
+      best.bestScore > 0
+        ? `BEST: ${best.bestScore}`
+        : mode.timeLimit === null
+          ? "NO LIMIT"
+          : `${mode.badge}`;
+    drawFittedText(
+      bestLabel,
+      barX + barW,
+      metaY,
+      barW * 0.5,
+      clamp(metaH * 0.82, 8, 12),
+      {
+        color: best.bestScore > 0 ? PAL.GOLD : PAL.GRAY,
+        align: "right",
+        baseline: "middle",
+        minSize: 7,
+        layer: "hud",
+        id: "hud:best",
+      },
+    );
+
+    // Band 2: Timer / Pace bar
+    const barH = clamp(Math.round(h * 0.12), 5, 8);
+    const barY = y + padY + metaH + Math.max(3, Math.round(h * 0.05));
     drawRoundedRect(barX, barY, barW, barH, barH / 2);
     ctx.fillStyle = PAL.WELL;
     ctx.fill();
 
-    const pct = Math.max(0, timer / TIME_LIMIT);
-    if (pct > 0) {
-      drawRoundedRect(barX, barY, Math.max(barH, barW * pct), barH, barH / 2);
-      ctx.fillStyle = getTimerBarColor(pct);
+    const pace = getPaceBarState(mode, best, found);
+    if (pace.pct > 0) {
+      drawRoundedRect(barX, barY, Math.max(barH, barW * pace.pct), barH, barH / 2);
+      ctx.fillStyle = pace.color;
       ctx.fill();
     }
 
-    const rowTop = barY + barH + Math.max(4, Math.round(h * 0.08));
+    // Band 3: Stats row
+    const rowTop = barY + barH + Math.max(3, Math.round(h * 0.06));
     const rowBot = y + h - padY * 0.5;
     const textY = (rowTop + rowBot) / 2;
-    const found = cards.filter((c) => c.matched).length / 2;
+    const timerText =
+      mode.timeLimit !== null ? formatTime(timer) : formatStopwatch(elapsedMs);
 
-    drawFittedText(`MISSES: ${misses}`, barX, textY, barW * 0.34, clamp(h * 0.25, 10, 16), {
+    drawFittedText(`MISS: ${misses}`, barX, textY, barW * 0.31, clamp(h * 0.21, 9, 14), {
       color: PAL.RED,
       align: "left",
       baseline: "middle",
-      minSize: 8,
+      minSize: 7,
       layer: "hud",
       id: "hud:misses",
     });
 
-    drawFittedText(formatTime(timer), barX + barW / 2, textY, barW * 0.24, clamp(h * 0.34, 13, 22), {
-      weight: "bold",
-      color: PAL.WHITE,
-      align: "center",
-      baseline: "middle",
-      minSize: 10,
-      layer: "hud",
-      id: "hud:timer",
-    });
+    drawFittedText(
+      timerText,
+      barX + barW / 2,
+      textY,
+      barW * 0.34,
+      clamp(h * 0.28, 11, 20),
+      {
+        weight: "bold",
+        color: PAL.WHITE,
+        align: "center",
+        baseline: "middle",
+        minSize: 9,
+        layer: "hud",
+        id: "hud:timer",
+      },
+    );
 
-    drawFittedText(`PAIRS: ${found}/${TOTAL_PAIRS}`, barX + barW, textY, barW * 0.34, clamp(h * 0.25, 10, 16), {
+    drawFittedText(`PAIRS: ${found}/${TOTAL_PAIRS}`, barX + barW, textY, barW * 0.32, clamp(h * 0.21, 9, 14), {
       color: PAL.MINT,
       align: "right",
       baseline: "middle",
-      minSize: 8,
+      minSize: 7,
       layer: "hud",
       id: "hud:pairs",
     });
 
+    // Right action buttons
+    const muteX = x + w - padX - muteSz;
+    const btnY = y + (h - muteSz) / 2;
+    drawMenuButton(
+      {
+        x: muteX - btnGap - modeBtnW,
+        y: btnY,
+        w: modeBtnW,
+        h: muteSz,
+      },
+      "MODES",
+      mode.accent,
+    );
     drawMuteButton({
-      x: x + w - padX - btnSz,
-      y: y + (h - btnSz) / 2,
-      w: btnSz,
-      h: btnSz,
+      x: muteX,
+      y: btnY,
+      w: muteSz,
+      h: muteSz,
     });
   }
 
   function drawSideHUD() {
     const { x, y, w, h } = layout.hudRect;
     const radius = clamp(Math.round(Math.min(w, h) * 0.05), 8, 16);
+    const mode = DIFFICULTIES[difficulty];
+    const best = BEST_STORE.get(difficulty);
+    const found = cards.filter((c) => c.matched).length / 2;
 
     drawRoundedRect(x, y, w, h, radius);
     ctx.fillStyle = rgba(PAL.PANEL, 0.8);
     ctx.fill();
-    ctx.strokeStyle = rgba(PAL.CYAN, 0.45);
+    ctx.strokeStyle = rgba(mode.accent, 0.48);
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
     // Top accent bar
     const accentPad = clamp(Math.round(w * 0.08), 8, 16);
-    ctx.fillStyle = PAL.CYAN;
+    ctx.fillStyle = mode.accent;
     ctx.fillRect(x + accentPad, y + 2, w - accentPad * 2, 2);
 
     const padX = clamp(Math.round(w * 0.08), 10, 22);
@@ -1607,19 +1928,21 @@
     const cx = x + w / 2;
     const availH = Math.max(80, h - padY * 2);
 
-    const showFooter = h >= 460;
-    let headerH = clamp(availH * 0.09, 18, 32);
-    let footerH = showFooter ? clamp(availH * 0.09, 26, 44) : 0;
-    const numGaps = showFooter ? 4 : 3;
-    let gap = clamp(availH * 0.035, 5, 18);
-    let blocksAvail = availH - headerH - footerH - gap * numGaps;
-    let timerBoxH = clamp(blocksAvail * 0.38, 40, 130);
-    let statBoxH = clamp((blocksAvail - timerBoxH) / 2, 32, 110);
+    const showFooter = h >= 480;
+    let headerH = clamp(availH * 0.08, 18, 30);
+    let modePillH = clamp(availH * 0.075, 22, 32);
+    let footerH = showFooter ? clamp(availH * 0.08, 24, 40) : 0;
+    const numGaps = showFooter ? 5 : 4;
+    let gap = clamp(availH * 0.028, 4, 16);
+    let blocksAvail = Math.max(60, availH - headerH - modePillH - footerH - gap * numGaps);
+    let timerBoxH = clamp(blocksAvail * 0.4, 42, 134);
+    let statBoxH = clamp((blocksAvail - timerBoxH) / 2, 30, 106);
 
-    let usedH = headerH + timerBoxH + statBoxH * 2 + footerH + gap * numGaps;
+    let usedH = headerH + modePillH + timerBoxH + statBoxH * 2 + footerH + gap * numGaps;
     if (usedH > availH) {
       const k = availH / usedH;
       headerH *= k;
+      modePillH *= k;
       footerH *= k;
       gap *= k;
       timerBoxH *= k;
@@ -1656,59 +1979,99 @@
     });
     curY += headerH + gap;
 
+    // Clickable Mode pill
+    drawMenuButton(
+      {
+        x: x + padX,
+        y: curY,
+        w: innerW,
+        h: modePillH,
+      },
+      `◂ ${mode.label}`,
+      mode.accent,
+    );
+    curY += modePillH + gap;
+
     // Timer Box
     drawRoundedRect(x + padX, curY, innerW, timerBoxH, 8);
     ctx.fillStyle = rgba(PAL.WELL, 0.85);
     ctx.fill();
-    ctx.strokeStyle = rgba(PAL.CYAN, 0.3);
+    ctx.strokeStyle = rgba(mode.accent, 0.35);
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    const boxInnerW = innerW - 16;
-    drawFittedText("TIME", cx, curY + timerBoxH * 0.22, boxInnerW, clamp(timerBoxH * 0.18, 9, 13), {
-      color: PAL.GRAY,
-      align: "center",
-      baseline: "middle",
-      minSize: 8,
-      layer: "hud",
-      id: "hud:time-label",
-    });
-
+    const boxInnerW = innerW - 14;
+    const topLabelText = mode.timeLimit !== null ? "TIME" : "ELAPSED";
     drawFittedText(
-      formatTime(timer),
+      topLabelText,
       cx,
-      curY + timerBoxH * 0.54,
+      curY + timerBoxH * 0.2,
       boxInnerW,
-      clamp(Math.min(boxInnerW * 0.28, timerBoxH * 0.34), 16, 34),
+      clamp(timerBoxH * 0.16, 8, 12),
+      {
+        color: PAL.GRAY,
+        align: "center",
+        baseline: "middle",
+        minSize: 7,
+        layer: "hud",
+        id: "hud:time-label",
+      },
+    );
+
+    const timerText =
+      mode.timeLimit !== null ? formatTime(timer) : formatStopwatch(elapsedMs);
+    drawFittedText(
+      timerText,
+      cx,
+      curY + timerBoxH * (best.bestScore > 0 ? 0.46 : 0.51),
+      boxInnerW,
+      clamp(Math.min(boxInnerW * 0.26, timerBoxH * 0.31), 13, 32),
       {
         weight: "bold",
         color: PAL.WHITE,
         align: "center",
         baseline: "middle",
-        minSize: 12,
+        minSize: 10,
         layer: "hud",
         id: "hud:timer",
       },
     );
 
+    if (best.bestScore > 0) {
+      drawFittedText(
+        `BEST: ${best.bestScore}`,
+        cx,
+        curY + timerBoxH * 0.7,
+        boxInnerW,
+        clamp(timerBoxH * 0.14, 8, 11),
+        {
+          color: PAL.GOLD,
+          align: "center",
+          baseline: "middle",
+          minSize: 7,
+          layer: "hud",
+          id: "hud:best",
+        },
+      );
+    }
+
     const barW = Math.max(20, innerW - 20);
-    const barH = clamp(Math.round(timerBoxH * 0.1), 5, 9);
+    const barH = clamp(Math.round(timerBoxH * 0.09), 5, 8);
     const barX = x + padX + 10;
-    const barY = curY + timerBoxH * 0.82 - barH / 2;
+    const barY = curY + timerBoxH * 0.87 - barH / 2;
     drawRoundedRect(barX, barY, barW, barH, barH / 2);
     ctx.fillStyle = PAL.PANEL;
     ctx.fill();
 
-    const pct = Math.max(0, timer / TIME_LIMIT);
-    if (pct > 0) {
-      drawRoundedRect(barX, barY, Math.max(barH, barW * pct), barH, barH / 2);
-      ctx.fillStyle = getTimerBarColor(pct);
+    const pace = getPaceBarState(mode, best, found);
+    if (pace.pct > 0) {
+      drawRoundedRect(barX, barY, Math.max(barH, barW * pace.pct), barH, barH / 2);
+      ctx.fillStyle = pace.color;
       ctx.fill();
     }
     curY += timerBoxH + gap;
 
     // Pairs Stat Box
-    const found = cards.filter((c) => c.matched).length / 2;
     drawRoundedRect(x + padX, curY, innerW, statBoxH, 8);
     ctx.fillStyle = rgba(PAL.WELL, 0.85);
     ctx.fill();
@@ -1716,11 +2079,11 @@
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    drawFittedText("PAIRS", cx, curY + statBoxH * 0.28, boxInnerW, clamp(statBoxH * 0.22, 9, 13), {
+    drawFittedText("PAIRS", cx, curY + statBoxH * 0.28, boxInnerW, clamp(statBoxH * 0.22, 8, 12), {
       color: PAL.GRAY,
       align: "center",
       baseline: "middle",
-      minSize: 8,
+      minSize: 7,
       layer: "hud",
       id: "hud:pairs-label",
     });
@@ -1729,13 +2092,13 @@
       cx,
       curY + statBoxH * 0.68,
       boxInnerW,
-      clamp(Math.min(boxInnerW * 0.24, statBoxH * 0.36), 14, 28),
+      clamp(Math.min(boxInnerW * 0.24, statBoxH * 0.35), 12, 26),
       {
         weight: "bold",
         color: PAL.GREEN,
         align: "center",
         baseline: "middle",
-        minSize: 11,
+        minSize: 10,
         layer: "hud",
         id: "hud:pairs",
       },
@@ -1750,11 +2113,11 @@
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    drawFittedText("MISSES", cx, curY + statBoxH * 0.28, boxInnerW, clamp(statBoxH * 0.22, 9, 13), {
+    drawFittedText("MISSES", cx, curY + statBoxH * 0.28, boxInnerW, clamp(statBoxH * 0.22, 8, 12), {
       color: PAL.GRAY,
       align: "center",
       baseline: "middle",
-      minSize: 8,
+      minSize: 7,
       layer: "hud",
       id: "hud:misses-label",
     });
@@ -1763,13 +2126,13 @@
       cx,
       curY + statBoxH * 0.68,
       boxInnerW,
-      clamp(Math.min(boxInnerW * 0.24, statBoxH * 0.36), 14, 28),
+      clamp(Math.min(boxInnerW * 0.24, statBoxH * 0.35), 12, 26),
       {
         weight: "bold",
         color: PAL.RED,
         align: "center",
         baseline: "middle",
-        minSize: 11,
+        minSize: 10,
         layer: "hud",
         id: "hud:misses",
       },
@@ -1777,11 +2140,11 @@
 
     if (showFooter) {
       const footerY = y + h - padY - footerH / 2;
-      drawFittedText("ARROWS + ENTER / TAP", cx, footerY, innerW, clamp(w * 0.058, 9, 12), {
+      drawFittedText("ARROWS + ENTER / ESC: MODES", cx, footerY, innerW, clamp(w * 0.055, 8, 11), {
         color: PAL.GRAY,
         align: "center",
         baseline: "middle",
-        minSize: 8,
+        minSize: 7,
         layer: "hud",
         id: "hud:hint",
       });
@@ -2048,6 +2411,334 @@
     drawCornerMuteButton();
   }
 
+  // ── Difficulty Selection Screen ─────────────────────────
+  function drawCornerBrackets(x, y, w, h, color, pad, len) {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.5;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 8;
+
+    // Top-left
+    ctx.beginPath();
+    ctx.moveTo(x - pad, y + len);
+    ctx.lineTo(x - pad, y - pad);
+    ctx.lineTo(x + len, y - pad);
+    ctx.stroke();
+    // Top-right
+    ctx.beginPath();
+    ctx.moveTo(x + w - len, y - pad);
+    ctx.lineTo(x + w + pad, y - pad);
+    ctx.lineTo(x + w + pad, y + len);
+    ctx.stroke();
+    // Bottom-left
+    ctx.beginPath();
+    ctx.moveTo(x - pad, y + h - len);
+    ctx.lineTo(x - pad, y + h + pad);
+    ctx.lineTo(x + len, y + h + pad);
+    ctx.stroke();
+    // Bottom-right
+    ctx.beginPath();
+    ctx.moveTo(x + w - len, y + h + pad);
+    ctx.lineTo(x + w + pad, y + h + pad);
+    ctx.lineTo(x + w + pad, y + h - len);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawDifficultyScreen(dt) {
+    titlePulse += dt * 0.003;
+    drawBackground();
+
+    const inner = layout.innerRect;
+    const muteReserve = clamp(Math.round(Math.min(inner.w, inner.h) * 0.065), 30, 38) + 14;
+    const maxContentW = Math.min(inner.w, 940);
+    const headerMaxW = Math.max(120, inner.w - muteReserve * 2);
+    const cx = inner.x + inner.w / 2;
+    const availH = Math.max(180, inner.h - 12);
+    const horizontal = inner.w >= 540 && inner.w > inner.h * 1.05;
+
+    const titleSize = clamp(Math.min(headerMaxW * 0.095, availH * 0.095), 18, 46);
+    const subSize = clamp(Math.min(headerMaxW * 0.036, availH * 0.04), 9, 16);
+    const hintSize = clamp(Math.min(maxContentW * 0.025, availH * 0.032), 9, 14);
+    const topGap = clamp(availH * 0.018, 4, 12);
+    const sectionGap = clamp(availH * 0.045, 10, 28);
+    const footerGap = clamp(availH * 0.035, 8, 22);
+
+    const headerH = titleSize + topGap + subSize;
+    const footerH = hintSize + 6;
+    const availCardsH = Math.max(110, availH - headerH - footerH - sectionGap - footerGap);
+
+    const cardsH = horizontal
+      ? clamp(availCardsH, Math.min(availCardsH, 165), 290)
+      : availCardsH;
+    const totalGroupH = headerH + sectionGap + cardsH + footerGap + footerH;
+    const startY = inner.y + Math.max(0, (availH - totalGroupH) / 2);
+
+    // Header
+    drawFittedText(
+      "SELECT DIFFICULTY",
+      cx,
+      startY + titleSize / 2,
+      headerMaxW,
+      titleSize,
+      {
+        weight: "bold",
+        color: PAL.CYAN,
+        align: "center",
+        baseline: "middle",
+        minSize: 13,
+        shadowColor: PAL.ROYAL,
+        shadowBlur: 14 + Math.sin(titlePulse) * 6,
+        layer: "difficulty",
+        id: "diff:title",
+      },
+    );
+
+    drawFittedText(
+      "CHOOSE YOUR MODE",
+      cx,
+      startY + titleSize + topGap + subSize / 2,
+      headerMaxW,
+      subSize,
+      {
+        color: PAL.MINT,
+        align: "center",
+        baseline: "middle",
+        minSize: 8,
+        layer: "difficulty",
+        id: "diff:sub",
+      },
+    );
+
+    // Cards geometry
+    const cardsTop = startY + headerH + sectionGap;
+    const gap = horizontal
+      ? clamp(Math.round(maxContentW * 0.025), 10, 24)
+      : clamp(Math.round(cardsH * 0.045), 8, 18);
+
+    const rects = [];
+    if (horizontal) {
+      const cardW = (maxContentW - gap * 2) / 3;
+      const cardH = cardsH;
+      const left = cx - maxContentW / 2;
+      for (let i = 0; i < 3; i++) {
+        rects.push({
+          x: left + i * (cardW + gap),
+          y: cardsTop,
+          w: cardW,
+          h: cardH,
+        });
+      }
+    } else {
+      const cardW = Math.min(maxContentW, 440);
+      const cardH = (cardsH - gap * 2) / 3;
+      const left = cx - cardW / 2;
+      for (let i = 0; i < 3; i++) {
+        rects.push({
+          x: left,
+          y: cardsTop + i * (cardH + gap),
+          w: cardW,
+          h: cardH,
+        });
+      }
+    }
+
+    difficultyBtnRects = [];
+    for (let i = 0; i < DIFFICULTY_ORDER.length; i++) {
+      const modeId = DIFFICULTY_ORDER[i];
+      const mode = DIFFICULTIES[modeId];
+      const rec = BEST_STORE.get(modeId);
+      const r = rects[i];
+      const isSelected = difficultyCursor === i;
+      const radius = clamp(Math.round(Math.min(r.w, r.h) * 0.1), 8, 16);
+
+      ctx.save();
+      drawRoundedRect(r.x, r.y, r.w, r.h, radius);
+      ctx.fillStyle = isSelected ? rgba(PAL.CARD_MATCHED, 0.96) : rgba(PAL.PANEL, 0.86);
+      ctx.fill();
+      ctx.strokeStyle = isSelected ? mode.accent : rgba(mode.accent, 0.55);
+      ctx.lineWidth = isSelected ? 2.5 : 1.5;
+      if (isSelected) {
+        ctx.shadowColor = mode.accent;
+        ctx.shadowBlur = 14;
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      if (isSelected) {
+        drawCornerBrackets(
+          r.x,
+          r.y,
+          r.w,
+          r.h,
+          mode.accent,
+          3,
+          clamp(Math.min(r.w, r.h) * 0.14, 9, 18),
+        );
+      }
+
+      const cardCx = r.x + r.w / 2;
+      const textMaxW = Math.max(40, r.w - clamp(Math.round(r.w * 0.12), 16, 28));
+      const bestText =
+        modeId === "best-time"
+          ? rec.bestScore > 0
+            ? `BEST: ${rec.bestScore} (${formatStopwatch(rec.bestTimeMs)})`
+            : "NO RECORD YET"
+          : rec.bestScore > 0
+            ? `BEST: ${rec.bestScore}`
+            : "NO RECORD YET";
+
+      if (horizontal) {
+        const showDesc = r.h >= 120;
+        drawFittedText(
+          mode.label,
+          cardCx,
+          r.y + r.h * 0.2,
+          textMaxW,
+          clamp(Math.min(r.w * 0.13, r.h * 0.16), 14, 28),
+          {
+            weight: "bold",
+            color: mode.accent,
+            align: "center",
+            baseline: "middle",
+            minSize: 11,
+            layer: "difficulty",
+            id: `diff:${modeId}:label`,
+          },
+        );
+
+        drawFittedText(
+          mode.badge,
+          cardCx,
+          r.y + r.h * 0.41,
+          textMaxW,
+          clamp(Math.min(r.w * 0.085, r.h * 0.105), 10, 18),
+          {
+            weight: "bold",
+            color: PAL.WHITE,
+            align: "center",
+            baseline: "middle",
+            minSize: 9,
+            layer: "difficulty",
+            id: `diff:${modeId}:badge`,
+          },
+        );
+
+        if (showDesc) {
+          drawFittedText(
+            mode.desc,
+            cardCx,
+            r.y + r.h * 0.61,
+            textMaxW,
+            clamp(Math.min(r.w * 0.068, r.h * 0.075), 9, 14),
+            {
+              color: PAL.LAVENDER,
+              align: "center",
+              baseline: "middle",
+              minSize: 8,
+              layer: "difficulty",
+              id: `diff:${modeId}:desc`,
+            },
+          );
+        }
+
+        drawFittedText(
+          bestText,
+          cardCx,
+          r.y + r.h * 0.83,
+          textMaxW,
+          clamp(Math.min(r.w * 0.068, r.h * 0.08), 9, 14),
+          {
+            weight: rec.bestScore > 0 ? "bold" : "normal",
+            color: rec.bestScore > 0 ? PAL.GOLD : PAL.MUTED,
+            align: "center",
+            baseline: "middle",
+            minSize: 8,
+            layer: "difficulty",
+            id: `diff:${modeId}:best`,
+          },
+        );
+      } else {
+        // Vertical card: compact 3-row layout
+        drawFittedText(
+          mode.label,
+          cardCx,
+          r.y + r.h * 0.24,
+          textMaxW,
+          clamp(r.h * 0.24, 13, 24),
+          {
+            weight: "bold",
+            color: mode.accent,
+            align: "center",
+            baseline: "middle",
+            minSize: 10,
+            layer: "difficulty",
+            id: `diff:${modeId}:label`,
+          },
+        );
+
+        drawFittedText(
+          `${mode.badge}  //  ${mode.desc}`,
+          cardCx,
+          r.y + r.h * 0.54,
+          textMaxW,
+          clamp(r.h * 0.145, 9, 14),
+          {
+            color: PAL.LAVENDER,
+            align: "center",
+            baseline: "middle",
+            minSize: 8,
+            layer: "difficulty",
+            id: `diff:${modeId}:desc`,
+          },
+        );
+
+        drawFittedText(
+          bestText,
+          cardCx,
+          r.y + r.h * 0.8,
+          textMaxW,
+          clamp(r.h * 0.14, 8, 13),
+          {
+            weight: rec.bestScore > 0 ? "bold" : "normal",
+            color: rec.bestScore > 0 ? PAL.GOLD : PAL.MUTED,
+            align: "center",
+            baseline: "middle",
+            minSize: 8,
+            layer: "difficulty",
+            id: `diff:${modeId}:best`,
+          },
+        );
+      }
+
+      difficultyBtnRects.push({ id: modeId, x: r.x, y: r.y, w: r.w, h: r.h });
+    }
+
+    // Footer hint
+    const hintText =
+      maxContentW < 420
+        ? "TAP MODE  //  1-3  //  ESC: TITLE"
+        : "[ ARROWS + ENTER  //  1-3 HOTKEYS  //  TAP MODE  //  ESC: TITLE ]";
+    drawFittedText(
+      hintText,
+      cx,
+      cardsTop + cardsH + footerGap + footerH / 2,
+      maxContentW,
+      hintSize,
+      {
+        color: PAL.GRAY,
+        align: "center",
+        baseline: "middle",
+        minSize: 8,
+        layer: "difficulty",
+        id: "diff:hint",
+      },
+    );
+
+    drawCornerMuteButton();
+  }
+
   // ── Preview Screen ──────────────────────────────────────
   function drawPreviewScreen() {
     drawBackground();
@@ -2144,17 +2835,18 @@
     ctx.fillStyle = rgba(PAL.BG, 0.76);
     ctx.fillRect(0, 0, layout.vw, layout.vh);
 
+    const mode = DIFFICULTIES[difficulty];
     const inner = layout.innerRect;
     const compact = inner.h < 420;
     const modalW = clamp(
-      inner.w * 0.86,
-      Math.min(inner.w, 260),
-      Math.min(inner.w, 540),
+      inner.w * 0.88,
+      Math.min(inner.w, 270),
+      Math.min(inner.w, 560),
     );
     const modalH = clamp(
-      inner.h * (compact ? 0.84 : 0.64),
-      Math.min(inner.h, 210),
-      Math.min(inner.h, 440),
+      inner.h * (compact ? 0.88 : 0.72),
+      Math.min(inner.h, 230),
+      Math.min(inner.h, 480),
     );
     const modalX = inner.x + (inner.w - modalW) / 2;
     const modalY = inner.y + (inner.h - modalH) / 2;
@@ -2162,7 +2854,7 @@
 
     const accent = isWin ? PAL.MINT : PAL.RED;
     drawRoundedRect(modalX, modalY, modalW, modalH, clamp(Math.min(modalW, modalH) * 0.06, 10, 18));
-    ctx.fillStyle = rgba(PAL.CARD_MATCHED, 0.95);
+    ctx.fillStyle = rgba(PAL.CARD_MATCHED, 0.96);
     ctx.fill();
     ctx.save();
     ctx.strokeStyle = accent;
@@ -2172,11 +2864,18 @@
     ctx.stroke();
     ctx.restore();
 
-    const padX = clamp(modalW * 0.07, 14, 32);
-    const padY = clamp(modalH * 0.08, 12, 28);
+    const padX = clamp(modalW * 0.07, 14, 30);
+    const padY = clamp(modalH * 0.07, 12, 26);
     const maxTextW = Math.max(80, modalW - padX * 2);
-    const availH = Math.max(100, modalH - padY * 2);
     const cx = modalX + modalW / 2;
+
+    // Reserve bottom button region cleanly so text never overlaps buttons
+    const btnGapX = clamp(Math.round(modalW * 0.04), 8, 18);
+    const stackButtons = modalW < 270;
+    const btnH = clamp(Math.round(modalH * (compact ? 0.16 : 0.115)), 32, 46);
+    const btnAreaH = stackButtons ? btnH * 2 + 8 : btnH;
+    const btnTopGap = clamp(Math.round(modalH * 0.045), 10, 22);
+    const contentAvailH = Math.max(80, modalH - padY * 2 - btnAreaH - btnTopGap);
 
     const matched = cards.filter((c) => c.matched).length / 2;
     const rows = [];
@@ -2185,15 +2884,15 @@
       rows.push({
         id: "modal:title",
         text: isWin ? "SYSTEM UNLOCKED" : "SYSTEM LOCKED",
-        size: clamp(modalW * 0.085, 18, 34),
+        size: clamp(modalW * 0.078, 17, 32),
         weight: "bold",
         color: accent,
         shadowColor: accent,
         shadowBlur: 12,
-        gapAfter: clamp(availH * 0.08, 8, 18),
+        gapAfter: clamp(contentAvailH * 0.045, 5, 12),
       });
     } else {
-      const tSize = clamp(Math.min(modalW * 0.105, modalH * 0.125), 22, 46);
+      const tSize = clamp(Math.min(modalW * 0.095, contentAvailH * 0.15), 20, 42);
       rows.push({
         id: "modal:title1",
         text: "SYSTEM",
@@ -2202,7 +2901,7 @@
         color: accent,
         shadowColor: accent,
         shadowBlur: 12,
-        gapAfter: clamp(availH * 0.025, 4, 10),
+        gapAfter: clamp(contentAvailH * 0.02, 4, 8),
       });
       rows.push({
         id: "modal:title2",
@@ -2212,84 +2911,108 @@
         color: accent,
         shadowColor: accent,
         shadowBlur: 12,
-        gapAfter: clamp(availH * 0.08, 10, 26),
+        gapAfter: clamp(contentAvailH * 0.045, 6, 14),
       });
     }
+
+    rows.push({
+      id: "modal:mode",
+      text: `MODE: ${mode.label}`,
+      size: clamp(contentAvailH * 0.068, 10, 16),
+      weight: "bold",
+      color: mode.accent,
+      gapAfter: clamp(contentAvailH * 0.05, 6, 16),
+    });
 
     if (isWin) {
       rows.push({
         id: "modal:score",
         text: `SCORE: ${score}`,
-        size: clamp(Math.min(modalW * 0.08, modalH * 0.1), 16, 34),
+        size: clamp(Math.min(modalW * 0.08, contentAvailH * 0.125), 16, 34),
         weight: "bold",
         color: PAL.GOLD,
-        gapAfter: clamp(availH * 0.05, 6, 18),
+        gapAfter: clamp(contentAvailH * 0.035, 5, 12),
       });
-      if (compact) {
+
+      if (lastWinMeta && lastWinMeta.isNewBestScore) {
+        rows.push({
+          id: "modal:new-best",
+          text: "★ NEW BEST SCORE! ★",
+          size: clamp(contentAvailH * 0.072, 11, 17),
+          weight: "bold",
+          color: PAL.MINT,
+          gapAfter: clamp(contentAvailH * 0.04, 5, 12),
+        });
+      }
+
+      if (difficulty === "best-time") {
+        rows.push({
+          id: "modal:stats",
+          text: `TIME: ${formatStopwatch(elapsedMs)}  |  MISSES: ${misses}`,
+          size: clamp(contentAvailH * 0.068, 10, 16),
+          weight: "normal",
+          color: PAL.ICE,
+          gapAfter: clamp(contentAvailH * 0.03, 4, 10),
+        });
+        if (lastWinMeta) {
+          const bestLine =
+            lastWinMeta.isNewBestScore && lastWinMeta.prevBestScore > 0
+              ? `PREV BEST: ${lastWinMeta.prevBestScore}  |  FASTEST: ${formatStopwatch(lastWinMeta.bestTimeMs)}`
+              : `BEST: ${lastWinMeta.bestScore}  |  FASTEST: ${formatStopwatch(lastWinMeta.bestTimeMs)}`;
+          rows.push({
+            id: "modal:best",
+            text: bestLine,
+            size: clamp(contentAvailH * 0.062, 10, 15),
+            weight: "normal",
+            color: PAL.GOLD,
+            gapAfter: 0,
+          });
+        }
+      } else {
         rows.push({
           id: "modal:stats",
           text: `TIME LEFT: ${Math.floor(timer)}s  |  MISSES: ${misses}`,
-          size: clamp(modalH * 0.075, 11, 16),
+          size: clamp(contentAvailH * 0.068, 10, 16),
           weight: "normal",
           color: PAL.GRAY,
-          gapAfter: clamp(availH * 0.09, 10, 24),
+          gapAfter: clamp(contentAvailH * 0.03, 4, 10),
         });
-      } else {
-        rows.push({
-          id: "modal:time",
-          text: `TIME REMAINING: ${Math.floor(timer)}s`,
-          size: clamp(modalH * 0.055, 12, 18),
-          weight: "normal",
-          color: PAL.GRAY,
-          gapAfter: clamp(availH * 0.025, 4, 10),
-        });
-        rows.push({
-          id: "modal:misses",
-          text: `MISSES: ${misses}`,
-          size: clamp(modalH * 0.055, 12, 18),
-          weight: "normal",
-          color: PAL.GRAY,
-          gapAfter: clamp(availH * 0.08, 10, 28),
-        });
+        if (lastWinMeta && lastWinMeta.bestScore > 0) {
+          rows.push({
+            id: "modal:best",
+            text: `BEST SCORE: ${lastWinMeta.bestScore}`,
+            size: clamp(contentAvailH * 0.062, 10, 15),
+            weight: "normal",
+            color: PAL.GOLD,
+            gapAfter: 0,
+          });
+        }
       }
     } else {
       rows.push({
         id: "modal:pairs",
         text: `PAIRS FOUND: ${matched}/${TOTAL_PAIRS}`,
-        size: clamp(Math.min(modalW * 0.065, modalH * 0.08), 14, 24),
+        size: clamp(Math.min(modalW * 0.065, contentAvailH * 0.105), 13, 24),
         weight: "bold",
         color: PAL.ICE,
-        gapAfter: clamp(availH * 0.04, 6, 14),
+        gapAfter: clamp(contentAvailH * 0.04, 6, 14),
       });
       rows.push({
         id: "modal:misses",
         text: `MISSES: ${misses}`,
-        size: clamp(modalH * 0.06, 12, 18),
+        size: clamp(contentAvailH * 0.075, 11, 18),
         weight: "normal",
         color: PAL.GRAY,
-        gapAfter: clamp(availH * 0.09, 10, 28),
+        gapAfter: 0,
       });
     }
 
-    const alpha = 0.725 + 0.275 * Math.sin(performance.now() / 300);
-    rows.push({
-      id: "modal:prompt",
-      text: isWin
-        ? "[ PRESS ANY KEY / TAP TO PLAY AGAIN ]"
-        : "[ PRESS ANY KEY / TAP TO TRY AGAIN ]",
-      size: clamp(modalW * 0.042, 11, 20),
-      weight: "bold",
-      color: PAL.WHITE,
-      alpha,
-      gapAfter: 0,
-    });
-
     const totalH = rows.reduce((acc, r) => acc + r.size + r.gapAfter, 0);
-    const k = totalH > availH ? availH / totalH : 1;
-    let curY = modalY + padY + Math.max(0, (availH - totalH * k) / 2);
+    const k = totalH > contentAvailH ? contentAvailH / totalH : 1;
+    let curY = modalY + padY + Math.max(0, (contentAvailH - totalH * k) / 2);
 
     for (const row of rows) {
-      const sz = Math.max(9, row.size * k);
+      const sz = Math.max(8, row.size * k);
       drawFittedText(row.text, cx, curY + sz / 2, maxTextW, sz, {
         weight: row.weight,
         color: row.color,
@@ -2304,6 +3027,58 @@
       });
       curY += sz + row.gapAfter * k;
     }
+
+    // Action buttons
+    const btnsY = modalY + modalH - padY - btnAreaH;
+    const playLabel = isWin ? "PLAY AGAIN" : "TRY AGAIN";
+    const playAccent = isWin ? PAL.MINT : PAL.CYAN;
+    let rPlay;
+    let rMode;
+    if (stackButtons) {
+      rPlay = { x: modalX + padX, y: btnsY, w: maxTextW, h: btnH };
+      rMode = { x: modalX + padX, y: btnsY + btnH + 8, w: maxTextW, h: btnH };
+    } else {
+      const bw = (maxTextW - btnGapX) / 2;
+      rPlay = { x: modalX + padX, y: btnsY, w: bw, h: btnH };
+      rMode = { x: modalX + padX + bw + btnGapX, y: btnsY, w: bw, h: btnH };
+    }
+
+    const drawModalBtn = (rect, label, btnColor, focused, id) => {
+      const r = clamp(Math.round(rect.h * 0.22), 6, 10);
+      ctx.save();
+      drawRoundedRect(rect.x, rect.y, rect.w, rect.h, r);
+      ctx.fillStyle = focused ? rgba(btnColor, 0.22) : rgba(PAL.PANEL, 0.9);
+      ctx.fill();
+      ctx.strokeStyle = focused ? btnColor : rgba(btnColor, 0.55);
+      ctx.lineWidth = focused ? 2.5 : 1.5;
+      if (focused) {
+        ctx.shadowColor = btnColor;
+        ctx.shadowBlur = 10;
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      drawFittedText(
+        label,
+        rect.x + rect.w / 2,
+        rect.y + rect.h / 2,
+        Math.max(24, rect.w - 14),
+        clamp(rect.h * 0.38, 10, 15),
+        {
+          weight: "bold",
+          color: focused ? PAL.WHITE : btnColor,
+          align: "center",
+          baseline: "middle",
+          minSize: 8,
+          layer: "modal",
+          id,
+        },
+      );
+    };
+
+    drawModalBtn(rPlay, playLabel, playAccent, endFocus === 0, "modal:btn-play-again");
+    drawModalBtn(rMode, "CHANGE MODE", PAL.GOLD, endFocus === 1, "modal:btn-change-mode");
+    endBtnRects = { playAgain: rPlay, changeMode: rMode };
 
     drawCornerMuteButton();
   }
@@ -2337,16 +3112,26 @@
     };
   }
 
+  function pointInRect(pt, rect, pad = 0) {
+    if (!pt || !rect) return false;
+    return (
+      pt.x >= rect.x - pad &&
+      pt.x <= rect.x + rect.w + pad &&
+      pt.y >= rect.y - pad &&
+      pt.y <= rect.y + rect.h + pad
+    );
+  }
+
   function isMuteButtonHit(px, py) {
     if (!muteBtnRect) return false;
     const pt = toCanvasCoords(px, py);
-    if (!pt) return false;
-    const pad = 4;
+    return pointInRect(pt, muteBtnRect, 4);
+  }
+
+  function canActOnDifficulty() {
     return (
-      pt.x >= muteBtnRect.x - pad &&
-      pt.x <= muteBtnRect.x + muteBtnRect.w + pad &&
-      pt.y >= muteBtnRect.y - pad &&
-      pt.y <= muteBtnRect.y + muteBtnRect.h + pad
+      gState === STATE.DIFFICULTY &&
+      performance.now() - screenEnteredAt >= SCREEN_GRACE_MS
     );
   }
 
@@ -2377,19 +3162,48 @@
     );
   }
 
-  function handleInput(row, col) {
+  function handlePointerAction(clientX, clientY) {
+    if (isMuteButtonHit(clientX, clientY)) {
+      SFX.toggleMute();
+      return;
+    }
+    const pt = toCanvasCoords(clientX, clientY);
     if (gState === STATE.TITLE) {
-      startGame();
+      enterDifficultySelect();
+      return;
+    }
+    if (gState === STATE.DIFFICULTY) {
+      if (!canActOnDifficulty()) return;
+      for (const btn of difficultyBtnRects) {
+        if (pointInRect(pt, btn)) {
+          startGame(btn.id);
+          return;
+        }
+      }
+      return;
+    }
+    if (gState === STATE.PREVIEW || gState === STATE.PLAYING) {
+      if (pointInRect(pt, menuBtnRect, 4)) {
+        enterDifficultySelect();
+        return;
+      }
+      if (gState === STATE.PLAYING) {
+        const hit = getCardAt(clientX, clientY);
+        if (hit) {
+          selectRow = hit.row;
+          selectCol = hit.col;
+          selectCard(hit.row, hit.col);
+        }
+      }
       return;
     }
     if (gState === STATE.WIN || gState === STATE.LOSE) {
-      if (canRestartFromEnd()) startGame();
-      return;
-    }
-    if (gState === STATE.PLAYING) {
-      selectRow = row;
-      selectCol = col;
-      selectCard(row, col);
+      if (!canRestartFromEnd()) return;
+      if (pointInRect(pt, endBtnRects.playAgain, 4)) {
+        startGame(difficulty);
+      } else if (pointInRect(pt, endBtnRects.changeMode, 4)) {
+        enterDifficultySelect();
+      }
     }
   }
 
@@ -2397,15 +3211,27 @@
   canvas.addEventListener("click", (e) => {
     if (performance.now() - lastTouchTime < TOUCH_GHOST_MS) return;
     SFX.unlock();
-    if (isMuteButtonHit(e.clientX, e.clientY)) {
-      SFX.toggleMute();
-      return;
-    }
-    const hit = getCardAt(e.clientX, e.clientY);
-    if (hit) {
-      handleInput(hit.row, hit.col);
-    } else if (gState === STATE.TITLE || canRestartFromEnd()) {
-      startGame();
+    handlePointerAction(e.clientX, e.clientY);
+  });
+
+  canvas.addEventListener("mousemove", (e) => {
+    const pt = toCanvasCoords(e.clientX, e.clientY);
+    if (!pt) return;
+    if (gState === STATE.DIFFICULTY) {
+      for (let i = 0; i < difficultyBtnRects.length; i++) {
+        if (pointInRect(pt, difficultyBtnRects[i])) {
+          if (difficultyCursor !== i) {
+            difficultyCursor = i;
+          }
+          break;
+        }
+      }
+    } else if (gState === STATE.WIN || gState === STATE.LOSE) {
+      if (pointInRect(pt, endBtnRects.playAgain)) {
+        endFocus = 0;
+      } else if (pointInRect(pt, endBtnRects.changeMode)) {
+        endFocus = 1;
+      }
     }
   });
 
@@ -2420,16 +3246,7 @@
         (e.changedTouches && e.changedTouches[0]) ||
         (e.touches && e.touches[0]);
       if (!touch) return;
-      if (isMuteButtonHit(touch.clientX, touch.clientY)) {
-        SFX.toggleMute();
-        return;
-      }
-      const hit = getCardAt(touch.clientX, touch.clientY);
-      if (hit) {
-        handleInput(hit.row, hit.col);
-      } else if (gState === STATE.TITLE || canRestartFromEnd()) {
-        startGame();
-      }
+      handlePointerAction(touch.clientX, touch.clientY);
     },
     { passive: false },
   );
@@ -2454,20 +3271,82 @@
       return;
     }
 
-    if (
-      gState === STATE.TITLE ||
-      gState === STATE.WIN ||
-      gState === STATE.LOSE
-    ) {
+    if (gState === STATE.TITLE) {
+      if (e.repeat || IGNORED_START_KEYS.has(e.key)) return;
+      enterDifficultySelect();
+      return;
+    }
+
+    if (gState === STATE.DIFFICULTY) {
       if (e.repeat) return;
-      if (IGNORED_START_KEYS.has(e.key)) return;
-      if (gState === STATE.TITLE || canRestartFromEnd()) {
-        startGame();
+      switch (e.key) {
+        case "Escape":
+          gState = STATE.TITLE;
+          SFX.cursorMove();
+          break;
+        case "ArrowLeft":
+        case "ArrowUp":
+          difficultyCursor = (difficultyCursor + 2) % 3;
+          SFX.cursorMove();
+          break;
+        case "ArrowRight":
+        case "ArrowDown":
+          difficultyCursor = (difficultyCursor + 1) % 3;
+          SFX.cursorMove();
+          break;
+        case "1":
+          if (canActOnDifficulty()) startGame("beginner");
+          break;
+        case "2":
+          if (canActOnDifficulty()) startGame("pro");
+          break;
+        case "3":
+          if (canActOnDifficulty()) startGame("best-time");
+          break;
+        case "Enter":
+        case " ":
+          if (canActOnDifficulty()) {
+            startGame(DIFFICULTY_ORDER[difficultyCursor]);
+          }
+          break;
       }
       return;
     }
+
+    if (gState === STATE.WIN || gState === STATE.LOSE) {
+      if (e.repeat || !canRestartFromEnd()) return;
+      if (e.key === "Escape") {
+        enterDifficultySelect();
+      } else if (
+        e.key === "ArrowLeft" ||
+        e.key === "ArrowRight" ||
+        e.key === "ArrowUp" ||
+        e.key === "ArrowDown"
+      ) {
+        endFocus = endFocus === 0 ? 1 : 0;
+        SFX.cursorMove();
+      } else if (e.key === "Enter" || e.key === " ") {
+        if (endFocus === 0) {
+          startGame(difficulty);
+        } else {
+          enterDifficultySelect();
+        }
+      }
+      return;
+    }
+
+    if (gState === STATE.PREVIEW) {
+      if (!e.repeat && e.key === "Escape") {
+        enterDifficultySelect();
+      }
+      return;
+    }
+
     if (gState === STATE.PLAYING) {
       switch (e.key) {
+        case "Escape":
+          if (!e.repeat) enterDifficultySelect();
+          break;
         case "ArrowUp": {
           const next = Math.max(0, selectRow - 1);
           if (next !== selectRow) {
@@ -2539,21 +3418,33 @@
 
     // Update timer (PLAYING only)
     if (gState === STATE.PLAYING) {
-      timerAccum += simDt;
-      if (timerAccum >= 1000) {
-        const elapsed = Math.floor(timerAccum / 1000);
-        timerAccum -= elapsed * 1000;
-        const prevTimer = timer;
-        timer = Math.max(0, timer - elapsed);
-        if (timer <= 0) {
-          timer = 0;
-          gState = STATE.LOSE;
-          pendingAction = null;
-          endScreenAt = performance.now();
-          SFX.lose();
-        } else if (timer !== prevTimer && (timer === 30 || (timer <= 10 && timer > 0))) {
-          SFX.lowTimeTick(timer);
+      const mode = DIFFICULTIES[difficulty];
+      elapsedMs += simDt;
+      if (mode.timeLimit !== null) {
+        timerAccum += simDt;
+        if (timerAccum >= 1000) {
+          const elapsed = Math.floor(timerAccum / 1000);
+          timerAccum -= elapsed * 1000;
+          const prevTimer = timer;
+          timer = Math.max(0, timer - elapsed);
+          if (timer <= 0) {
+            timer = 0;
+            gState = STATE.LOSE;
+            pendingAction = null;
+            endScreenAt = performance.now();
+            endFocus = 0;
+            SFX.lose();
+          } else if (timer !== prevTimer) {
+            if (mode.warnAt !== null && timer === mode.warnAt) {
+              SFX.lowTimeTick(timer, true);
+            } else if (timer <= 10 && timer > 0) {
+              SFX.lowTimeTick(timer, false);
+            }
+          }
         }
+      } else {
+        // Best Time mode: untimed count-up stopwatch
+        timer = elapsedMs / 1000;
       }
     }
 
@@ -2596,10 +3487,16 @@
     lastOverlayRect = null;
     lastModalRect = null;
     muteBtnRect = null;
+    difficultyBtnRects = [];
+    endBtnRects = { playAgain: null, changeMode: null };
+    menuBtnRect = null;
 
     switch (gState) {
       case STATE.TITLE:
         drawTitleScreen(visualDt);
+        break;
+      case STATE.DIFFICULTY:
+        drawDifficultyScreen(visualDt);
         break;
       case STATE.PREVIEW:
         drawPreviewScreen();
@@ -2625,6 +3522,13 @@
       const rect = canvas.getBoundingClientRect();
       return {
         state: gState,
+        difficulty,
+        difficultyCursor,
+        timeLimit: DIFFICULTIES[difficulty].timeLimit,
+        elapsedMs,
+        bestRecords: BEST_STORE.getAll(),
+        lastWinMeta: lastWinMeta ? { ...lastWinMeta } : null,
+        endFocus,
         timer,
         misses,
         score,
@@ -2637,6 +3541,12 @@
         selectCol,
         audio: SFX.getState(),
         muteBtnRect: muteBtnRect ? { ...muteBtnRect } : null,
+        menuBtnRect: menuBtnRect ? { ...menuBtnRect } : null,
+        difficultyBtnRects: difficultyBtnRects.map((r) => ({ ...r })),
+        endBtnRects: {
+          playAgain: endBtnRects.playAgain ? { ...endBtnRects.playAgain } : null,
+          changeMode: endBtnRects.changeMode ? { ...endBtnRects.changeMode } : null,
+        },
         layout: layout
           ? {
               vw: layout.vw,
