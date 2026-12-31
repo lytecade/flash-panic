@@ -725,7 +725,7 @@
 
   // ── Canvas & Responsive Viewport Setup ──────────────────
   const canvas = document.getElementById("game");
-  const ctx = canvas.getContext("2d");
+  let ctx = canvas.getContext("2d");
 
   let layout = null;
   let frameTextBoxes = [];
@@ -736,6 +736,11 @@
   let difficultyBtnRects = [];
   let endBtnRects = { playAgain: null, changeMode: null };
   let menuBtnRect = null;
+
+  const MAX_DPR = 2;
+  function getRenderDpr() {
+    return Math.min(window.devicePixelRatio || 1, MAX_DPR);
+  }
 
   function getViewportSize() {
     const vv = window.visualViewport;
@@ -903,7 +908,7 @@
 
   function resize() {
     const { vw, vh } = getViewportSize();
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = getRenderDpr();
     const insets = getSafeInsets();
 
     canvas.style.width = vw + "px";
@@ -1321,27 +1326,36 @@
   function drawBackground() {
     const vw = layout.vw;
     const vh = layout.vh;
-    ctx.fillStyle = PAL.BG;
-    ctx.fillRect(0, 0, vw, vh);
-
-    const gridStep = clamp(Math.round(Math.min(vw, vh) / 16), 28, 56);
-    const cx = vw / 2;
-    const cy = vh / 2;
-    const startX = cx - Math.ceil(cx / gridStep) * gridStep;
-    const startY = cy - Math.ceil(cy / gridStep) * gridStep;
-
-    ctx.strokeStyle = PAL.GRID;
-    ctx.lineWidth = 0.75;
-    ctx.beginPath();
-    for (let x = startX; x <= vw; x += gridStep) {
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, vh);
+    const sig = `${vw}|${vh}|${layout.dpr}`;
+    if (!bgCache || sig !== bgSig) {
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(vw * layout.dpr));
+      c.height = Math.max(1, Math.round(vh * layout.dpr));
+      const bctx = c.getContext("2d");
+      bctx.setTransform(layout.dpr, 0, 0, layout.dpr, 0, 0);
+      bctx.fillStyle = PAL.BG;
+      bctx.fillRect(0, 0, vw, vh);
+      const gridStep = clamp(Math.round(Math.min(vw, vh) / 16), 28, 56);
+      const cx = vw / 2;
+      const cy = vh / 2;
+      const startX = cx - Math.ceil(cx / gridStep) * gridStep;
+      const startY = cy - Math.ceil(cy / gridStep) * gridStep;
+      bctx.strokeStyle = PAL.GRID;
+      bctx.lineWidth = 0.75;
+      bctx.beginPath();
+      for (let x = startX; x <= vw; x += gridStep) {
+        bctx.moveTo(x, 0);
+        bctx.lineTo(x, vh);
+      }
+      for (let y = startY; y <= vh; y += gridStep) {
+        bctx.moveTo(0, y);
+        bctx.lineTo(vw, y);
+      }
+      bctx.stroke();
+      bgCache = c;
+      bgSig = sig;
     }
-    for (let y = startY; y <= vh; y += gridStep) {
-      ctx.moveTo(0, y);
-      ctx.lineTo(vw, y);
-    }
-    ctx.stroke();
+    ctx.drawImage(bgCache, 0, 0, vw, vh);
   }
 
   function drawRoundedRect(x, y, w, h, r) {
@@ -1477,33 +1491,16 @@
     if (fill) ctx.fill();
   }
 
-  // ── Draw Card ───────────────────────────────────────────
-  function drawCard(card) {
-    const x = layout.cardX(card.col);
-    const y = layout.cardY(card.row);
-    const w = layout.cardW;
-    const h = layout.cardH;
-    const r = layout.cardRadius;
+  // ── Card Sprite Cache & Draw Card ───────────────────────
+  function paintCard(kind, shape, color, x, y, w, h, r) {
     const minSide = Math.min(w, h);
 
-    const progress = card.flipProgress;
-    const faceUp = progress >= 0.5;
-    const scaleX = Math.max(0.02, Math.abs(progress * 2 - 1));
-    const isSquished = scaleX < 0.999;
-
-    if (isSquished) {
-      ctx.save();
-      ctx.translate(x + w / 2, 0);
-      ctx.scale(scaleX, 1);
-      ctx.translate(-(x + w / 2), 0);
-    }
-
-    if (faceUp) {
+    if (kind !== "back") {
       drawRoundedRect(x, y, w, h, r);
-      if (card.matched) {
+      if (kind === "matched") {
         ctx.fillStyle = PAL.CARD_MATCHED;
         ctx.fill();
-        ctx.strokeStyle = card.color;
+        ctx.strokeStyle = color;
         ctx.lineWidth = clamp(minSide * 0.032, 2, 3.5);
         ctx.stroke();
 
@@ -1511,9 +1508,9 @@
         const cy = y + h / 2;
         const shapeSize = (minSide * 0.52) / 2.4;
         ctx.save();
-        ctx.shadowColor = card.color;
+        ctx.shadowColor = color;
         ctx.shadowBlur = clamp(minSide * 0.1, 6, 16);
-        drawShape(card.shape, cx, cy, shapeSize, card.color);
+        drawShape(shape, cx, cy, shapeSize, color);
         ctx.restore();
       } else {
         ctx.fillStyle = PAL.CARD_FACE;
@@ -1538,18 +1535,18 @@
           4,
           Math.min((w - cardPad * 2) / 2, upperH / 2) / 1.32,
         );
-        drawShape(card.shape, cx, cy, shapeSize, card.color);
+        drawShape(shape, cx, cy, shapeSize, color);
 
         const labelY = y + h - labelBandH * 0.48;
         const labelMaxW = Math.max(12, w - cardPad * 2);
         const labelIdeal = clamp(minSide * 0.115, 8, 14);
-        drawFittedText(card.shape.toUpperCase(), cx, labelY, labelMaxW, labelIdeal, {
+        drawFittedText(shape.toUpperCase(), cx, labelY, labelMaxW, labelIdeal, {
           color: PAL.LAVENDER,
           align: "center",
           baseline: "middle",
           minSize: 7,
           layer: "card",
-          id: `card:${card.row},${card.col}`,
+          id: "card:sprite",
         });
       }
     } else {
@@ -1623,8 +1620,99 @@
       ctx.restore();
     }
 
+  }
+
+
+  const SPRITE_PAD = 24;
+  let spriteCache = new Map();
+  let spriteSig = "";
+  let bgCache = null;
+  let bgSig = "";
+
+  function buildSprite(kind, shape, color) {
+    const dpr = layout.dpr;
+    const P = SPRITE_PAD;
+    const w = layout.cardW;
+    const h = layout.cardH;
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.ceil((w + 2 * P) * dpr));
+    c.height = Math.max(1, Math.ceil((h + 2 * P) * dpr));
+    const sctx = c.getContext("2d");
+    sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const prevCtx = ctx;
+    const prevBoxes = frameTextBoxes;
+    frameTextBoxes = [];
+    ctx = sctx;
+    try {
+      paintCard(kind, shape, color, P, P, w, h, layout.cardRadius);
+    } finally {
+      ctx = prevCtx;
+    }
+    const box = frameTextBoxes[0] || null;
+    frameTextBoxes = prevBoxes;
+    return {
+      canvas: c,
+      box: box
+        ? {
+            text: box.text,
+            dl: box.left - P,
+            dt: box.top - P,
+            dr: box.right - P,
+            db: box.bottom - P,
+            fontSize: box.fontSize,
+          }
+        : null,
+    };
+  }
+
+  function getSprite(kind, shape, color) {
+    const sig = `${layout.cardW}|${layout.cardH}|${layout.cardRadius}|${layout.dpr}`;
+    if (sig !== spriteSig) {
+      spriteCache = new Map();
+      spriteSig = sig;
+    }
+    const key = `${kind}|${shape}|${color}`;
+    let sp = spriteCache.get(key);
+    if (!sp) {
+      sp = buildSprite(kind, shape, color);
+      spriteCache.set(key, sp);
+    }
+    return sp;
+  }
+
+  function drawCard(card) {
+    const x = layout.cardX(card.col);
+    const y = layout.cardY(card.row);
+    const w = layout.cardW;
+    const h = layout.cardH;
+    const progress = card.flipProgress;
+    const faceUp = progress >= 0.5;
+    const scaleX = Math.max(0.02, Math.abs(progress * 2 - 1));
+    const isSquished = scaleX < 0.999;
+    const kind = !faceUp ? "back" : card.matched ? "matched" : "face";
+    const sp = kind === "back" ? getSprite("back", "", "") : getSprite(kind, card.shape, card.color);
+    const P = SPRITE_PAD;
+
     if (isSquished) {
-      ctx.restore();
+      ctx.save();
+      ctx.translate(x + w / 2, 0);
+      ctx.scale(scaleX, 1);
+      ctx.translate(-(x + w / 2), 0);
+    }
+    ctx.drawImage(sp.canvas, x - P, y - P, w + 2 * P, h + 2 * P);
+    if (isSquished) ctx.restore();
+
+    if (kind === "face" && sp.box) {
+      frameTextBoxes.push({
+        id: `card:${card.row},${card.col}`,
+        layer: "card",
+        text: sp.box.text,
+        left: x + sp.box.dl,
+        top: y + sp.box.dt,
+        right: x + sp.box.dr,
+        bottom: y + sp.box.db,
+        fontSize: sp.box.fontSize,
+      });
     }
   }
 
@@ -2173,40 +2261,33 @@
     const amp = clamp(layout.cardGap * 0.16, 1, 2.5);
     const offset = Math.sin(performance.now() / 300) * amp;
 
+    const baseLW = clamp(minSide * 0.03, 2, 3.5);
     ctx.save();
-    ctx.strokeStyle = PAL.MINT;
-    ctx.lineWidth = clamp(minSide * 0.03, 2, 3.5);
-    ctx.shadowColor = PAL.MINT;
-    ctx.shadowBlur = clamp(minSide * 0.08, 4, 10);
-
-    // Top-left bracket
-    ctx.beginPath();
-    ctx.moveTo(x - pad + offset, y + bracketLen);
-    ctx.lineTo(x - pad + offset, y - pad);
-    ctx.lineTo(x + bracketLen, y - pad);
-    ctx.stroke();
-
-    // Top-right bracket
-    ctx.beginPath();
-    ctx.moveTo(x + w - bracketLen, y - pad);
-    ctx.lineTo(x + w + pad - offset, y - pad);
-    ctx.lineTo(x + w + pad - offset, y + bracketLen);
-    ctx.stroke();
-
-    // Bottom-left bracket
-    ctx.beginPath();
-    ctx.moveTo(x - pad + offset, y + h - bracketLen);
-    ctx.lineTo(x - pad + offset, y + h + pad);
-    ctx.lineTo(x + bracketLen, y + h + pad);
-    ctx.stroke();
-
-    // Bottom-right bracket
-    ctx.beginPath();
-    ctx.moveTo(x + w - bracketLen, y + h + pad);
-    ctx.lineTo(x + w + pad - offset, y + h + pad);
-    ctx.lineTo(x + w + pad - offset, y + h - bracketLen);
-    ctx.stroke();
-
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    // Two passes (wide faint underlay + crisp stroke) replace per-frame shadowBlur
+    for (let pass = 0; pass < 2; pass++) {
+      ctx.strokeStyle = pass === 0 ? rgba(PAL.MINT, 0.3) : PAL.MINT;
+      ctx.lineWidth = pass === 0 ? baseLW * 2.6 : baseLW;
+      ctx.beginPath();
+      // Top-left bracket
+      ctx.moveTo(x - pad + offset, y + bracketLen);
+      ctx.lineTo(x - pad + offset, y - pad);
+      ctx.lineTo(x + bracketLen, y - pad);
+      // Top-right bracket
+      ctx.moveTo(x + w - bracketLen, y - pad);
+      ctx.lineTo(x + w + pad - offset, y - pad);
+      ctx.lineTo(x + w + pad - offset, y + bracketLen);
+      // Bottom-left bracket
+      ctx.moveTo(x - pad + offset, y + h - bracketLen);
+      ctx.lineTo(x - pad + offset, y + h + pad);
+      ctx.lineTo(x + bracketLen, y + h + pad);
+      // Bottom-right bracket
+      ctx.moveTo(x + w - bracketLen, y + h + pad);
+      ctx.lineTo(x + w + pad - offset, y + h + pad);
+      ctx.lineTo(x + w + pad - offset, y + h - bracketLen);
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -3406,7 +3487,7 @@
 
     // Frame guard for late-settling viewport/DPR changes
     const cur = getViewportSize();
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = getRenderDpr();
     if (
       !layout ||
       cur.vw !== layout.vw ||
