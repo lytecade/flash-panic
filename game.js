@@ -1396,7 +1396,7 @@
           drawStarPath(ox, oy, 5, sz * 1.2, sz * 0.5);
           break;
         case "heart":
-          drawHeartPath(ox, oy, sz * 1.1);
+          drawHeartPath(ox, oy, sz);
           break;
         case "diamond":
           ctx.beginPath();
@@ -1445,9 +1445,11 @@
     ctx.closePath();
   }
 
+  const HEART_SCALE = 1.0;
   function drawHeartPath(cx, cy, size) {
     ctx.beginPath();
-    const s = size * 0.55;
+    const s = size * HEART_SCALE;
+    cy += s * 0.2; // raw curve spans -1.2s..+0.8s; re-centre vertically
     ctx.moveTo(cx, cy + s * 0.8);
     ctx.bezierCurveTo(
       cx - s * 2,
